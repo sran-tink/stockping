@@ -16,7 +16,7 @@ import sys
 import truststore
 from dotenv import load_dotenv
 from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, TypeHandler, filters
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, TypeHandler, filters
 
 from stockping.config import Config
 from stockping.db import create_pool
@@ -24,6 +24,7 @@ from stockping.evaluator import evaluator_tick
 from stockping.handlers.alerts import plain_text_reply
 from stockping.handlers.basic import help_command, registration_gate, start
 from stockping.handlers.catalog import list_command
+from stockping.handlers.confirm import confirm_callback
 from stockping.handlers.ledger import restock_command, use_command
 from stockping.handlers.pic import (
     additem_command,
@@ -77,6 +78,7 @@ def build_application(config: Config) -> Application:
     application.add_handler(CommandHandler("setthreshold", setthreshold_command))
     application.add_handler(CommandHandler("adduser", adduser_command))
     application.add_handler(CommandHandler("count", count_command))
+    application.add_handler(CallbackQueryHandler(confirm_callback, pattern=r"^(confirm|pick):"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, plain_text_reply))
 
     application.job_queue.run_repeating(evaluator_tick, interval=EVALUATOR_INTERVAL_SECONDS, first=EVALUATOR_INTERVAL_SECONDS)

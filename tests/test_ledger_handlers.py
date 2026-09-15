@@ -11,8 +11,9 @@ from decimal import Decimal
 from stockping.handlers.ledger import (
     build_item_not_found_reply,
     build_qty_not_numeric_reply,
+    build_restock_stage_prompt,
     build_restock_success_reply,
-    build_use_confirm_prompt,
+    build_use_stage_prompt,
     build_use_success_reply,
     format_qty,
     parse_item_qty_note,
@@ -119,8 +120,20 @@ def test_restock_success_reply_shows_now_qty():
     assert "Now: 18 litre" in reply
 
 
-def test_use_confirm_prompt_shows_before_and_after_and_asks_to_confirm():
-    reply = build_use_confirm_prompt(ITEM, Decimal("-2"))
+def test_use_stage_prompt_for_overshoot_shows_before_and_after():
+    reply = build_use_stage_prompt(ITEM, Decimal("10"), Decimal("-2"))
     assert "Only 8 left" in reply
     assert "8→-2" in reply
-    assert "Reply Y to confirm" in reply
+
+
+def test_use_stage_prompt_for_normal_use_shows_resulting_qty():
+    reply = build_use_stage_prompt(ITEM, Decimal("2"), Decimal("6"))
+    assert "Use 2 litre cutting_oil" in reply
+    assert "leaving 6 litre" in reply
+    assert "Only" not in reply
+
+
+def test_restock_stage_prompt_shows_resulting_qty():
+    reply = build_restock_stage_prompt(ITEM, Decimal("10"), Decimal("18"))
+    assert "Restock 10 litre cutting_oil" in reply
+    assert "bringing it to 18 litre" in reply

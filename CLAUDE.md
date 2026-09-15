@@ -72,7 +72,7 @@ Telegram (workers + PIC) ──▶ Python process
 ## Database
 
 - Schema is created from `schema.sql` — run it directly with psql; no migration tool in v1.
-- Tables: workers, items, transactions (append-only), alert_events, item_alert_state, pending_confirmations, digest_state.
+- Tables: workers, items, transactions (append-only), alert_events, item_alert_state, pending_actions, digest_state.
 - DB access: one `psycopg_pool.AsyncConnectionPool` opened at startup and shared by bot handlers and the evaluator. Every query goes through `async with pool.connection() as conn:` — never sync psycopg, never `asyncio.to_thread()` wrapping it. One pool, one style, everywhere in the codebase.
 - Open design questions that aren't settled yet live in `KIV.md` — check it before building anything it touches.
 
@@ -94,3 +94,4 @@ Tests run against a real Postgres database built from `schema.sql` once per sess
 4. Evaluator: low-stock check + cooldown
 5. PIC commands: /low, /stock, /digest
 6. /list [search] (FR-5, bot-spec.md §2)
+7. Confirm-before-write (Yes/No inline buttons, all DB-affecting commands) + multi-candidate item picker (bot-spec.md §4a, §6)

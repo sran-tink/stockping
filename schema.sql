@@ -6,7 +6,7 @@
 
 BEGIN;
 
-DROP TABLE IF EXISTS pending_confirmations, digest_state, item_alert_state, alert_events, transactions, items, workers CASCADE;
+DROP TABLE IF EXISTS pending_actions, pending_confirmations, digest_state, item_alert_state, alert_events, transactions, items, workers CASCADE;
 DROP FUNCTION IF EXISTS apply_stock_delta() CASCADE;
 DROP FUNCTION IF EXISTS guard_items_current_qty() CASCADE;
 
@@ -91,16 +91,37 @@ CREATE TABLE item_alert_state (
     PRIMARY KEY (item_id, alert_type)
 );
 
--- ── pending_confirmations ───────────────────────────────────────────────
--- Scratch state for the /use Y/N confirm flow (docs/bot-spec.md §4a).
--- Not part of the ledger — never referenced by transactions. One row per
--- sender; rows older than ~2 minutes are treated as expired by the app.
-CREATE TABLE pending_confirmations (
-    telegram_id BIGINT PRIMARY KEY,
-    item_id     INTEGER NOT NULL REFERENCES items (id),
-    qty         NUMERIC(10, 2) NOT NULL CHECK (qty > 0),
-    note        TEXT,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+-- ── pending_actions ─────────────────────────────────────────────────────
+-- Generalized scratch state for "stage a DB-affecting action, confirm via
+-- Yes/No before writing" (docs/bot-spec.md §4a) — replaces the
+-- single-purpose pending_confirmations table (that only ever staged a
+-- /use overshoot). Every DB-affecting command now stages a row here
+-- instead of writing immediately. One row per sender; a new pending
+-- action from the same sender overwrites the old one; rows older than
+-- ~2 minutes are treated as expired by the app.
+--
+-- No FK to items: the item id (when there is one) lives inside payload,
+-- since this is 2-minute scratch state, not a durable reference — an
+-- apply function must treat "item vanished since staging" as a plain
+-- not-found, not a crash.
+--
+-- prompt_message_id records which sent message carries the row's inline
+-- buttons. It's required (matched exactly) on the button-tap confirm path
+-- so a stale button under an old, already-superseded message can never
+-- apply a newer staged action — see stockping.pending_actions.claim_pending_action.
+-- It's omitted on the plain-text Y/N fallback path, which has no message
+-- to match against.
+CREATE TABLE pending_actions (
+    telegram_id       BIGINT PRIMARY KEY,
+    action_type       TEXT NOT NULL CHECK (action_type IN (
+                          'use', 'restock', 'request', 'report',
+                          'additem', 'setthreshold', 'adduser', 'count',
+                          'pick_item'
+                      )),
+    payload           JSONB NOT NULL,
+    prompt            TEXT NOT NULL,
+    prompt_message_id BIGINT,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- ── digest_state ────────────────────────────────────────────────────────

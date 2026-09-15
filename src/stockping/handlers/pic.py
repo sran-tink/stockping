@@ -1,7 +1,18 @@
-"""PIC-only commands: `/low`, `/stock`, `/digest`, `/additem`,
-`/setthreshold`, `/adduser`, `/count` — bot-spec.md §3, plus `/adduser` and
-`/count` from KIV.md's now-settled items (both needed a PIC command to
-hang off, which didn't exist before this milestone).
+"""PIC-only commands: `/low`, `/stock`, `/digest` (read-only, unchanged),
+plus `/additem`, `/setthreshold`, `/adduser`, `/count` — bot-spec.md §3,
+`/adduser`/`/count` from KIV.md's now-settled items.
+
+`/low`, `/stock`, `/digest` never write anything, so they still reply
+immediately. The four write commands instead stage a Yes/No confirmation
+(bot-spec.md §4a) — parse args, resolve the item if there is one (or stage
+an inline item picker if ambiguous), build a prompt, and stage a
+`pending_actions` row. `apply_additem`/`apply_setthreshold`/
+`apply_adduser`/`apply_count` perform the actual write once the PIC
+confirms — called only from handlers/confirm.py's dispatch table. Each
+apply function re-runs the uniqueness/state checks its staging handler
+already ran, since staging and applying are no longer the same call and
+something could have changed in between (e.g. two staged `/additem`s for
+the same code racing to confirm).
 
 Every handler here starts with the same role check — bot-spec.md §5's
 "This command is for the PIC only." reply — since registration_gate only
@@ -31,6 +42,7 @@ from stockping.handlers.common import (
     format_qty,
     parse_qty,
 )
+from stockping.handlers.keyboards import stage_and_send_confirm, stage_item_picker
 from stockping.items import Item, get_low_stock_items, insert_item, item_code_exists, resolve_item, update_item_threshold
 from stockping.transactions import (
     TransactionLogEntry,
@@ -51,6 +63,10 @@ USAGE_COUNT = "Usage: /count <item> <actual_qty>"
 THRESHOLD_NOT_VALID_TEXT = "Threshold must be a number ≥ 0."
 COUNT_QTY_NOT_VALID_TEXT = "Count must be a number ≥ 0."
 ITEM_CODE_HAS_SPACES_TEXT = "Item code can't contain spaces."
+ADDITEM_CANCELLED_TEXT = "❌ Add item cancelled."
+SETTHRESHOLD_CANCELLED_TEXT = "❌ Threshold change cancelled."
+ADDUSER_CANCELLED_TEXT = "❌ Add user cancelled."
+COUNT_CANCELLED_TEXT = "❌ Count cancelled."
 
 _VALID_ROLES = {"worker", "pic"}
 
@@ -178,12 +194,31 @@ def build_additem_reply(item: Item) -> str:
     return f"✅ Added {item.code} — {item.name} ({item.unit}), threshold {format_qty(item.reorder_threshold)}."
 
 
+def build_additem_stage_prompt(code: str, unit: str, threshold: Decimal, name: str) -> str:
+    return f"Add {code} — {name} ({unit}), threshold {format_qty(threshold)}?"
+
+
 def build_setthreshold_reply(item: Item) -> str:
     return f"✅ {item.code} threshold set to {format_qty(item.reorder_threshold)} {item.unit}."
 
 
+def build_setthreshold_stage_prompt(item: Item, threshold: Decimal) -> str:
+    return f"Set {item.code}'s threshold to {format_qty(threshold)} {item.unit}?"
+
+
 def build_adduser_reply(worker: Worker) -> str:
     return f"✅ Added {worker.name} as {worker.role} (ID {worker.telegram_id})."
+
+
+def build_adduser_stage_prompt(telegram_id: int, name: str, role: str) -> str:
+    return f"Add {name} as {role} (ID {telegram_id})?"
+
+
+def build_count_stage_prompt(item: Item, actual_qty: Decimal) -> str:
+    return (
+        f"Set {item.code}'s stock to {format_qty(actual_qty)} {item.unit} "
+        f"(physical count, currently {format_qty(item.current_qty)})?"
+    )
 
 
 def build_count_reply(item: Item, old_qty: Decimal, new_qty: Decimal) -> str:
@@ -302,14 +337,18 @@ async def additem_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             if await item_code_exists(conn, code):
                 await message.reply_text(f"⚠️ Item code '{code}' already exists.")
                 return
-            item = await insert_item(conn, code=code, name=name, unit=unit, reorder_threshold=threshold)
+
+            prompt = build_additem_stage_prompt(code, unit, threshold, name)
+            payload = {"code": code, "unit": unit, "threshold": str(threshold), "name": name}
+            await stage_and_send_confirm(
+                conn, message, telegram_id=worker.telegram_id, action_type="additem", payload=payload, prompt=prompt
+            )
     except Exception:
-        logger.exception("additem failed telegram_id=%s code=%s", worker.telegram_id, code)
+        logger.exception("additem staging failed telegram_id=%s code=%s", worker.telegram_id, code)
         await message.reply_text(DB_ERROR_TEXT)
         return
 
-    logger.info("additem telegram_id=%s code=%s threshold=%s", worker.telegram_id, code, threshold)
-    await message.reply_text(build_additem_reply(item))
+    logger.info("additem staged telegram_id=%s code=%s threshold=%s", worker.telegram_id, code, threshold)
 
 
 async def setthreshold_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -335,18 +374,30 @@ async def setthreshold_command(update: Update, context: ContextTypes.DEFAULT_TYP
         async with pool.connection() as conn:
             match = await resolve_item(conn, item_query)
             if match.item is None:
+                if len(match.candidates) >= 2:
+                    await stage_item_picker(
+                        conn, message, telegram_id=worker.telegram_id,
+                        candidates=match.candidates, resume_action_type="setthreshold",
+                        resume_payload={"threshold": str(threshold)},
+                    )
+                    return
                 await message.reply_text(
                     build_item_not_found_reply(item_query, match.suggestion, "setthreshold", threshold_text)
                 )
                 return
-            item = await update_item_threshold(conn, match.item.id, threshold)
+            item = match.item
+
+            prompt = build_setthreshold_stage_prompt(item, threshold)
+            payload = {"item_id": item.id, "item_code": item.code, "threshold": str(threshold)}
+            await stage_and_send_confirm(
+                conn, message, telegram_id=worker.telegram_id, action_type="setthreshold", payload=payload, prompt=prompt
+            )
     except Exception:
-        logger.exception("setthreshold failed telegram_id=%s item=%s", worker.telegram_id, item_query)
+        logger.exception("setthreshold staging failed telegram_id=%s item=%s", worker.telegram_id, item_query)
         await message.reply_text(DB_ERROR_TEXT)
         return
 
-    logger.info("setthreshold telegram_id=%s item=%s threshold=%s", worker.telegram_id, item.code, threshold)
-    await message.reply_text(build_setthreshold_reply(item))
+    logger.info("setthreshold staged telegram_id=%s item=%s threshold=%s", worker.telegram_id, item_query, threshold)
 
 
 async def adduser_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -368,11 +419,11 @@ async def adduser_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     try:
-        telegram_id = int(telegram_id_text)
+        target_telegram_id = int(telegram_id_text)
     except ValueError:
         await message.reply_text(USAGE_ADDUSER)
         return
-    if telegram_id <= 0:
+    if target_telegram_id <= 0:
         await message.reply_text(USAGE_ADDUSER)
         return
 
@@ -386,23 +437,31 @@ async def adduser_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                         f"⚠️ {existing_pic.name} is already the active PIC — only one is supported at a time."
                     )
                     return
-            if await telegram_id_exists(conn, telegram_id):
-                await message.reply_text(f"⚠️ ID {telegram_id} is already registered.")
+            if await telegram_id_exists(conn, target_telegram_id):
+                await message.reply_text(f"⚠️ ID {target_telegram_id} is already registered.")
                 return
-            new_worker = await insert_worker(conn, telegram_id=telegram_id, name=name, role=role)
+
+            prompt = build_adduser_stage_prompt(target_telegram_id, name, role)
+            payload = {"target_telegram_id": target_telegram_id, "name": name, "role": role}
+            await stage_and_send_confirm(
+                conn, message, telegram_id=worker.telegram_id, action_type="adduser", payload=payload, prompt=prompt
+            )
     except Exception:
-        logger.exception("adduser failed telegram_id=%s target_telegram_id=%s", worker.telegram_id, telegram_id_text)
+        logger.exception("adduser staging failed telegram_id=%s target_telegram_id=%s", worker.telegram_id, telegram_id_text)
         await message.reply_text(DB_ERROR_TEXT)
         return
 
-    logger.info("adduser telegram_id=%s new_telegram_id=%s role=%s", worker.telegram_id, telegram_id, role)
-    await message.reply_text(build_adduser_reply(new_worker))
+    logger.info(
+        "adduser staged telegram_id=%s target_telegram_id=%s role=%s", worker.telegram_id, target_telegram_id, role
+    )
 
 
 async def count_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """`/count <item> <actual_qty>` — KIV.md's now-settled adjustment item:
-    the PIC reports what they physically counted, and the bot computes and
-    ledgers the delta as adjustment_up/adjustment_down, whichever applies.
+    the PIC reports what they physically counted; the delta against
+    current stock is computed at confirm time (apply_count), not staged
+    here, so a `/use` landing during the confirm window can't corrupt the
+    count (see docs/bot-spec.md §4a).
     """
     worker: Worker = context.user_data["worker"]
     message = update.effective_message
@@ -426,26 +485,113 @@ async def count_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         async with pool.connection() as conn:
             match = await resolve_item(conn, item_query)
             if match.item is None:
+                if len(match.candidates) >= 2:
+                    await stage_item_picker(
+                        conn, message, telegram_id=worker.telegram_id,
+                        candidates=match.candidates, resume_action_type="count",
+                        resume_payload={"actual_qty": str(actual_qty)},
+                    )
+                    return
                 await message.reply_text(
                     build_item_not_found_reply(item_query, match.suggestion, "count", actual_qty_text)
                 )
                 return
             item = match.item
-            old_qty = item.current_qty
-            delta = actual_qty - old_qty
 
-            if delta == 0:
-                new_qty = old_qty
-            else:
-                type_ = _UP if delta > 0 else _DOWN
-                result = await insert_transaction(
-                    conn, item_id=item.id, worker_id=worker.id, type=type_, qty=abs(delta), note="physical count"
-                )
-                new_qty = result.item.current_qty
+            prompt = build_count_stage_prompt(item, actual_qty)
+            payload = {"item_id": item.id, "item_code": item.code, "actual_qty": str(actual_qty)}
+            await stage_and_send_confirm(
+                conn, message, telegram_id=worker.telegram_id, action_type="count", payload=payload, prompt=prompt
+            )
     except Exception:
-        logger.exception("count failed telegram_id=%s item=%s qty=%s", worker.telegram_id, item_query, actual_qty_text)
+        logger.exception(
+            "count staging failed telegram_id=%s item=%s qty=%s", worker.telegram_id, item_query, actual_qty_text
+        )
         await message.reply_text(DB_ERROR_TEXT)
         return
 
-    logger.info("count telegram_id=%s item=%s old_qty=%s new_qty=%s", worker.telegram_id, item.code, old_qty, new_qty)
-    await message.reply_text(build_count_reply(item, old_qty, new_qty))
+    logger.info("count staged telegram_id=%s item=%s actual_qty=%s", worker.telegram_id, item_query, actual_qty)
+
+
+# ── apply functions (the actual write — called only from confirm.py) ────
+
+
+async def apply_additem(conn, *, bot, worker: Worker, payload: dict) -> str:
+    """Re-checks item_code_exists even though the staging handler already
+    did — a second /additem for the same code could have been staged and
+    confirmed in between (TOCTOU)."""
+    code = payload["code"]
+    unit = payload["unit"]
+    threshold = Decimal(payload["threshold"])
+    name = payload["name"]
+
+    if await item_code_exists(conn, code):
+        return f"⚠️ Item code '{code}' already exists."
+
+    item = await insert_item(conn, code=code, name=name, unit=unit, reorder_threshold=threshold)
+    logger.info("additem telegram_id=%s code=%s threshold=%s", worker.telegram_id, code, threshold)
+    return build_additem_reply(item)
+
+
+async def apply_setthreshold(conn, *, bot, worker: Worker, payload: dict) -> str:
+    item_id = payload["item_id"]
+    threshold = Decimal(payload["threshold"])
+
+    item = await update_item_threshold(conn, item_id, threshold)
+    if item is None:
+        return "⚠️ That item no longer exists."
+
+    logger.info("setthreshold telegram_id=%s item_id=%s threshold=%s", worker.telegram_id, item_id, threshold)
+    return build_setthreshold_reply(item)
+
+
+async def apply_adduser(conn, *, bot, worker: Worker, payload: dict) -> str:
+    """Re-checks telegram_id_exists and the single-active-PIC constraint
+    even though the staging handler already did — another /adduser could
+    have been staged and confirmed in between (TOCTOU)."""
+    target_telegram_id = payload["target_telegram_id"]
+    name = payload["name"]
+    role = payload["role"]
+
+    if role == "pic":
+        existing_pic = await get_active_pic(conn)
+        if existing_pic is not None:
+            return f"⚠️ {existing_pic.name} is already the active PIC — only one is supported at a time."
+    if await telegram_id_exists(conn, target_telegram_id):
+        return f"⚠️ ID {target_telegram_id} is already registered."
+
+    new_worker = await insert_worker(conn, telegram_id=target_telegram_id, name=name, role=role)
+    logger.info("adduser telegram_id=%s new_telegram_id=%s role=%s", worker.telegram_id, target_telegram_id, role)
+    return build_adduser_reply(new_worker)
+
+
+async def apply_count(conn, *, bot, worker: Worker, payload: dict) -> str:
+    """Recomputes the delta from the item's *live* current_qty, never from
+    a value staged earlier — a /use or /restock landing during the confirm
+    window must not be silently overwritten by a stale delta."""
+    item_id = payload["item_id"]
+    actual_qty = Decimal(payload["actual_qty"])
+
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT id, code, name, unit, current_qty, reorder_threshold, is_active FROM items WHERE id = %s",
+            (item_id,),
+        )
+        row = await cur.fetchone()
+    if row is None:
+        return "⚠️ That item no longer exists."
+    item = Item(**row)
+    old_qty = item.current_qty
+    delta = actual_qty - old_qty
+
+    if delta == 0:
+        return build_count_reply(item, old_qty, old_qty)
+
+    type_ = _UP if delta > 0 else _DOWN
+    result = await insert_transaction(
+        conn, item_id=item.id, worker_id=worker.id, type=type_, qty=abs(delta), note="physical count"
+    )
+    new_qty = result.item.current_qty
+
+    logger.info("count telegram_id=%s item_id=%s old_qty=%s new_qty=%s", worker.telegram_id, item_id, old_qty, new_qty)
+    return build_count_reply(item, old_qty, new_qty)

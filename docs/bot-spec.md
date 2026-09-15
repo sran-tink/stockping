@@ -129,9 +129,18 @@ Damage/missing format includes the reporter and note. PIC acknowledges by **repl
 
 Escalation is checked on the same 60-second evaluator tick as low-stock — one scheduled job, not two. Each reminder resends the original alert text wrapped with a count, e.g. `🔁 Reminder (1/3) — ⚠️ DAMAGED — vernier_caliper x1, reported by Ali`, and only increments `escalation_count`/`last_notified_at` once the DM actually sends — a failed send (PIC hasn't `/start`ed) is retried the next tick instead of burning one of the 3 escalations on a DM that never arrived.
 
-## 4a. Pending Confirmations (`/use` exceeding stock)
+## 4a. Pending Actions (confirm-before-write)
 
-When `/use` would take `current_qty` negative, the bot doesn't ledger it immediately: it writes a `pending_confirmations` row keyed by the worker's `telegram_id` and asks "Reply Y to confirm." A bare `Y` (case-insensitive) from that sender looks up the row; if found and under ~2 minutes old, the bot inserts the original `use` transaction and deletes the row. Anything else — timeout, a new command, "N" — discards it. One pending row per sender; a second `/use` overwrites the first.
+Every command that writes to the ledger or another table — `/use`, `/restock`, `/request`, `/report`, `/additem`, `/setthreshold`, `/adduser`, `/count` — stages the write instead of performing it immediately. The handler parses and validates its args, resolves the item if there is one, builds a short human-readable prompt, and writes a `pending_actions` row keyed by the worker's `telegram_id` (one per sender; a second staged command overwrites the first). The prompt is sent with an inline **✅ Yes / ❌ No** keyboard. Nothing is written to the ledger, `items`, or `workers` until the worker confirms.
+
+Two ways to confirm, both routed through the same per-action-type write function so there's exactly one write path:
+
+- **Tap a button.** The Yes/No tap arrives as a `CallbackQueryHandler` update (`confirm:yes` / `confirm:no`), matched against the pending row by the sender's `telegram_id` *and* the id of the message the buttons live on — a stale button under an older, already-superseded prompt can never apply a newer staged action.
+- **Reply `Y`/`N`** (case-insensitive), kept working as a fallback exactly as before — see §7's plain-text precedence.
+
+Whichever path is used, the claim is atomic (an `DELETE ... RETURNING`, not a lookup then a delete), so a redelivered or double-tapped confirmation can never apply the same staged action twice. Rows older than ~2 minutes are treated as expired.
+
+`/use` no longer special-cases the overshoot: every `/use` and `/restock` stages a confirm now, with the overshoot case getting its own warning wording ("⚠️ Only N left..."). `/request` and `/report` notify the PIC only once the worker actually confirms, not merely after they typed the command. `/additem`, `/setthreshold`, `/adduser`, and `/count` re-check the uniqueness/state conditions they validated at stage time again when applying (e.g. a duplicate item code, an already-registered `telegram_id`, `/count`'s delta against *live* stock) — staging and applying are no longer the same moment, so something could have changed in between.
 
 ## 5. Error Replies
 
@@ -148,13 +157,20 @@ When `/use` would take `current_qty` negative, the bot doesn't ledger it immedia
 
 ## 6. Item Matching
 
-Exact code match first. If no exact match: case-insensitive and underscore/space-insensitive match. If still nothing: simple similarity (edit distance or difflib) over active item codes; single candidate ≥ threshold confidence → suggest; multiple or low confidence → ask which. This applies to every command that takes an item.
+Exact code match first. If no exact match: case-insensitive and underscore/space-insensitive match. If still nothing: simple similarity (edit distance or difflib) over active item codes, up to 3 plausible candidates.
+
+- **Zero candidates:** "❓ No item '\<query\>'."
+- **One candidate:** the existing text "did you mean \<code\>? Reply /use \<code\> 2" hint — a single guess is just as fast to retype as to tap, so this stays a text reply even for a command that would otherwise stage a confirmation.
+- **Two or three candidates:** a DB-affecting command stages an inline-button picker instead ("Did you mean:" + one button per candidate) — the worker taps a candidate rather than retyping the whole command. Tapping resolves the item and moves straight into the normal Yes/No confirm step for the original command, editing the same message in place; it does not require a second round trip through typing. A read-only command (`/stock`) keeps using the single-suggestion text reply regardless, since it never stages anything.
+
+This applies to every command that takes an item.
 
 ## 7. Implementation Notes
 
 - python-telegram-bot v20+: handlers are `async def`; DB calls go through async psycopg only, via the shared `psycopg_pool.AsyncConnectionPool` (see `CLAUDE.md` → Database). No `asyncio.to_thread()` wrapping sync psycopg — one DB-access style in the whole codebase.
 - Exactly one process may call `getUpdates` — never run two bot instances on one token.
 - Unknown-senders check happens in a single `TypeHandler`/filter before command handlers — one gate, not per-command.
-- Plain-text (non-command) messages go through one handler with fixed precedence: (1) message is a reply to a tracked alert DM → acknowledgment path; (2) else sender has a `pending_confirmations` row under ~2 min old and the text is `Y`/`N` → confirmation path; (3) else ignore. A sender who is both PIC and worker can match (1) and (2) at once — precedence resolves it, and the two paths never both fire.
+- Plain-text (non-command) messages go through one handler with fixed precedence: (1) message is a reply to a tracked alert DM → acknowledgment path; (2) else sender has a `pending_actions` row under ~2 min old and the text is `Y`/`N` → confirmation path (§4a's plain-text fallback); (3) else ignore. A sender who is both PIC and worker can match (1) and (2) at once — precedence resolves it, and the two paths never both fire. A pending row staged as `pick_item` (§6's item picker) has no Y/N meaning and is left untouched by this path — it can only be resolved by tapping a candidate button.
+- `CallbackQueryHandler` updates (the inline Yes/No/pick buttons) are a separate Telegram update type from the plain-text `MessageHandler` above; the (1)/(2)/(3) precedence list is scoped to text messages only and never applies to, or interacts with, button taps. `registration_gate` branches on `update.callback_query` before its command/plain-text logic, so an unregistered/unknown sender's button tap is rejected the same way an unregistered command is — via `callback_query.answer(..., show_alert=True)` rather than a chat reply.
 - All timestamps are TIMESTAMPTZ; the bot formats in a single configured timezone (site local).
 - Every handler logs: telegram_id, command, resolved item, result. The ledger is the audit trail; logs are for debugging only.

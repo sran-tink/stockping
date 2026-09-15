@@ -74,6 +74,28 @@ async def test_no_plausible_candidate_returns_no_suggestion(conn):
 
     assert match.item is None
     assert match.suggestion is None
+    assert match.candidates == ()
+
+
+async def test_ambiguous_query_returns_multiple_candidates_instead_of_a_suggestion(conn):
+    await _insert_item(conn, "cutting_oil")
+    await _insert_item(conn, "cutting_wax")
+
+    match = await resolve_item(conn, "cutting_o")
+
+    assert match.item is None
+    assert match.suggestion is None
+    assert set(match.candidates) == {"cutting_oil", "cutting_wax"}
+
+
+async def test_ambiguous_query_caps_candidates_at_the_limit(conn):
+    for code in ("cutting_oil", "cutting_wax", "cutting_gel", "cutting_paste"):
+        await _insert_item(conn, code)
+
+    match = await resolve_item(conn, "cutting_")
+
+    assert match.item is None
+    assert len(match.candidates) <= 3
 
 
 async def test_inactive_item_is_never_matched(conn):

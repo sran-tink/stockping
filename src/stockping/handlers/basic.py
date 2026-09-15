@@ -45,14 +45,32 @@ def _command_name(update: Update) -> str | None:
 
 async def registration_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
-    message = update.effective_message
-    if user is None or message is None:
+    if user is None:
         return
 
     pool = context.bot_data["pool"]
     async with pool.connection() as conn:
         worker = await get_worker_by_telegram_id(conn, user.id)
     context.user_data["worker"] = worker
+
+    if update.callback_query is not None:
+        # `_command_name` below reads update.effective_message, which for a
+        # CallbackQuery update resolves to the *original bot message* being
+        # tapped — never a command — so it would always return None here
+        # and silently skip the unregistered-sender block. Handle callback
+        # queries on their own instead: an inline Yes/No/pick button from
+        # an unregistered/unknown sender must not reach confirm_callback.
+        if worker is None:
+            logger.info("gate rejected telegram_id=%s callback reason=unregistered", user.id)
+            await update.callback_query.answer(
+                NOT_REGISTERED_TEXT.format(telegram_id=user.id), show_alert=True
+            )
+            raise ApplicationHandlerStop
+        return
+
+    message = update.effective_message
+    if message is None:
+        return
 
     command = _command_name(update)
     if command is None:

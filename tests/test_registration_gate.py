@@ -48,12 +48,25 @@ def make_update(telegram_id: int, text: str):
 
     message = SimpleNamespace(text=text, entities=entities, reply_text=AsyncMock())
     user = SimpleNamespace(id=telegram_id)
-    update = SimpleNamespace(effective_user=user, effective_message=message)
+    update = SimpleNamespace(effective_user=user, effective_message=message, callback_query=None)
     return update, message
 
 
 def make_context(worker: Worker | None = None):
     return SimpleNamespace(bot_data={"pool": FakePool()}, user_data={"worker": worker} if worker is not None else {})
+
+
+def make_callback_update(telegram_id: int):
+    """A minimal mocked Update carrying a callback_query — effective_message
+    resolves to the *original bot message* being tapped, never a command,
+    which is exactly the gap registration_gate's callback branch closes."""
+    query = SimpleNamespace(
+        message=SimpleNamespace(text="Use 2 litre cutting_oil, leaving 6?", entities=(), message_id=555),
+        answer=AsyncMock(),
+    )
+    user = SimpleNamespace(id=telegram_id)
+    update = SimpleNamespace(effective_user=user, effective_message=query.message, callback_query=query)
+    return update, query
 
 
 SOME_WORKER = Worker(id=1, telegram_id=111, name="Ali", role="worker", is_active=True)
@@ -120,6 +133,31 @@ async def test_gate_ignores_plain_text_with_no_command(monkeypatch):
 
     lookup.assert_awaited_once()  # still looks the sender up once
     message.reply_text.assert_not_called()  # but never replies for plain text
+
+
+async def test_gate_rejects_an_unregistered_senders_callback(monkeypatch):
+    monkeypatch.setattr(basic, "get_worker_by_telegram_id", AsyncMock(return_value=None))
+    update, query = make_callback_update(999)
+    context = make_context()
+
+    with pytest.raises(ApplicationHandlerStop):
+        await basic.registration_gate(update, context)
+
+    query.answer.assert_awaited_once()
+    (text,), kwargs = query.answer.call_args
+    assert "not registered" in text.lower()
+    assert kwargs.get("show_alert") is True
+
+
+async def test_gate_lets_a_registered_senders_callback_through(monkeypatch):
+    monkeypatch.setattr(basic, "get_worker_by_telegram_id", AsyncMock(return_value=SOME_WORKER))
+    update, query = make_callback_update(111)
+    context = make_context()
+
+    await basic.registration_gate(update, context)  # must not raise
+
+    assert context.user_data["worker"] == SOME_WORKER
+    query.answer.assert_not_called()
 
 
 async def test_gate_noop_when_no_effective_user(monkeypatch):

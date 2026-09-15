@@ -25,6 +25,10 @@ _ITEM_COLUMNS = "id, code, name, unit, current_qty, reorder_threshold, is_active
 # as no match at all.
 _FUZZY_CUTOFF = 0.6
 
+# Most candidates offered when the query is ambiguous between several
+# plausible codes — bot-spec.md §6's "multiple ... ask which" case.
+_CANDIDATE_LIMIT = 3
+
 
 @dataclass(frozen=True)
 class Item:
@@ -41,16 +45,22 @@ class Item:
 class ItemMatch:
     """Result of resolve_item.
 
-    Exactly one of `item` or `suggestion` is meaningful at a time:
-    `item` set means resolution succeeded outright; `item` None with
-    `suggestion` set means "not found, but did you mean this code?" (the
-    caller still has to ask the worker to retype the command — bot-spec.md
-    §5 never auto-substitutes a fuzzy match); both None means no plausible
-    candidate at all.
+    `item` set means resolution succeeded outright. `item` None with
+    `suggestion` set means "not found, but did you mean this single code?"
+    (a typed-command caller still has to ask the worker to retype — bot-spec.md
+    §5 never auto-substitutes a fuzzy match). `item` None with `candidates`
+    holding 2+ codes means the query is ambiguous between several
+    plausible matches — bot-spec.md §6's "ask which" case; a DB-affecting
+    handler stages an inline-button picker for this instead of a text
+    reply (handlers/keyboards.py's stage_item_picker). All three empty
+    means no plausible candidate at all. `suggestion` and `candidates` are
+    never both non-empty: exactly one plausible match sets `suggestion`,
+    two or more set `candidates` instead.
     """
 
     item: Item | None
     suggestion: str | None = None
+    candidates: tuple[str, ...] = ()
 
 
 async def get_low_stock_items(conn: AsyncConnection) -> list[Item]:
@@ -145,9 +155,11 @@ async def resolve_item(conn: AsyncConnection, query: str) -> ItemMatch:
 
     candidates_by_normalized = {_normalize(row["code"]): row["code"] for row in rows}
     close = difflib.get_close_matches(
-        normalized_query, candidates_by_normalized.keys(), n=1, cutoff=_FUZZY_CUTOFF
+        normalized_query, candidates_by_normalized.keys(), n=_CANDIDATE_LIMIT, cutoff=_FUZZY_CUTOFF
     )
-    if close:
+    if len(close) == 1:
         return ItemMatch(item=None, suggestion=candidates_by_normalized[close[0]])
+    if len(close) >= 2:
+        return ItemMatch(item=None, candidates=tuple(candidates_by_normalized[c] for c in close))
 
     return ItemMatch(item=None, suggestion=None)

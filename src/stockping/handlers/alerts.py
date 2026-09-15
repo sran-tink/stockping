@@ -1,10 +1,10 @@
 """Reply-to-alert acknowledgment, and the plain-text dispatcher that gives
-it precedence over the /use confirm flow.
+it precedence over the confirm-before-write flow.
 
 bot-spec.md §7's fixed precedence for plain-text messages: (1) message is a
 reply to a tracked alert DM -> acknowledgment path; (2) else sender has a
-pending_confirmations row and the text is Y/N -> confirmation path
-(handlers/ledger.py's confirmation_reply); (3) else ignore. A sender who is
+pending_actions row and the text is Y/N -> confirmation path
+(handlers/confirm.py's confirmation_reply); (3) else ignore. A sender who is
 both PIC and worker can match (1) and (2) at once — this ordering is what
 keeps the two from firing together.
 """
@@ -17,7 +17,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from stockping.alert_events import acknowledge_alert_event
-from stockping.handlers.ledger import confirmation_reply
+from stockping.handlers.confirm import confirmation_reply
 
 logger = logging.getLogger(__name__)
 

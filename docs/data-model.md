@@ -11,7 +11,7 @@ items ──────┘            │
                          └──▶ alert_events ──▶ item_alert_state
 ```
 
-`pending_confirmations` and `digest_state` are scratch/singleton state outside the ledger path above — the former for the `/use` Y/N flow, the latter for the evaluator's once-a-day digest push.
+`pending_actions` and `digest_state` are scratch/singleton state outside the ledger path above — the former for the confirm-before-write flow every DB-affecting command goes through, the latter for the evaluator's once-a-day digest push.
 
 ## 2. Tables
 
@@ -108,16 +108,21 @@ The claim is a single atomic statement, so two ticks — or two processes — ca
 
 **`clock_timestamp()`, not `now()`, for `last_sent_at`.** `now()` is fixed for the lifetime of the enclosing transaction (it's `transaction_timestamp()`), so two claims issued inside one transaction would get an identical `last_sent_at` and therefore an identical `low_stock:<item_id>:<last_sent_at>` idempotency key — the second claim's alert insert would silently collide with the first. `clock_timestamp()` always reflects real statement-execution time regardless of transaction boundaries. The 4-hour cooldown comparison above still uses `now()`, which is fine there — it only needs to be stable *within* one evaluator tick, not across ticks.
 
-### pending_confirmations
+### pending_actions
 | Column | Type | Notes |
 |---|---|---|
-| telegram_id | BIGINT PK | Worker's Telegram ID — one pending confirmation per sender |
-| item_id | FK → items.id | |
-| qty | NUMERIC(10,2) | The qty from the original `/use` that would take stock negative |
-| note | TEXT NULL | |
+| telegram_id | BIGINT PK | Worker's Telegram ID — one pending action per sender |
+| action_type | TEXT | `use`, `restock`, `request`, `report`, `additem`, `setthreshold`, `adduser`, `count`, or `pick_item` |
+| payload | JSONB | Whatever the action needs to write (item id, qty, etc. — shape depends on `action_type`) |
+| prompt | TEXT | The Yes/No (or "did you mean") text last shown to the sender |
+| prompt_message_id | BIGINT NULL | The Telegram message id the inline buttons live on |
 | created_at | TIMESTAMPTZ | Default now() — rows older than ~2 min are treated as expired |
 
-Rule: written when a `/use` would take `current_qty` negative and the worker hasn't confirmed yet; deleted on confirm, decline, timeout, or superseded by a new pending action from the same sender. Scratch state, not ledger — never referenced by `transactions`.
+Generalizes what was originally a single-purpose `pending_confirmations` table (only ever staged a `/use` overshoot) into one that stages *every* DB-affecting command's write, confirmed via an inline Yes/No keyboard or a plain-text `Y`/`N` fallback (bot-spec.md §4a). No FK to `items`: the item id, when there is one, lives inside `payload`, since this is 2-minute scratch state rather than a durable reference — an item deactivated between staging and confirming is handled as a plain not-found, not a crash.
+
+`prompt_message_id` exists specifically to stop a stale button from applying a newer staged action: since a new command overwrites the previous pending row but doesn't delete the old prompt message from the chat, a sender who stages `/use`, then stages `/restock` before confirming the first, could otherwise scroll up and tap the `/use` message's still-live Yes button and have it silently apply the `/restock` staged underneath it. Requiring the button-tap confirm path's claim to match `prompt_message_id` exactly closes this (the plain-text `Y`/`N` fallback has no message to match against, so it's omitted there).
+
+Rule: written when a command needs to write and the worker hasn't confirmed yet; removed atomically (`DELETE ... RETURNING`, not a lookup then a delete — see the claim query in `stockping.pending_actions.claim_pending_action`) on confirm, decline, timeout, or superseded by a new pending action from the same sender. The atomic claim means a redelivered or double-tapped callback can never apply the same staged action twice. Scratch state, not ledger — never referenced by `transactions`.
 
 ### digest_state
 | Column | Type | Notes |

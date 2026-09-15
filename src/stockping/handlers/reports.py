@@ -1,9 +1,15 @@
-"""`/request` and `/report` — immediate PIC notifications (bot-spec.md §2,
-§4). Unlike low-stock (milestone 4's evaluator), these notify in the
-handler itself: no cooldown, no evaluator involvement, one DM per event.
+"""`/request` and `/report` — staging handlers that ask for Yes/No
+confirmation before writing (bot-spec.md §2, §4, §4a).
 
-Parsing/formatting are kept as pure functions, no Update/Context/DB —
-same split as handlers/ledger.py and handlers/common.py.
+Neither handler writes to the ledger or notifies the PIC directly any
+more: each parses its args, resolves the item (or stages an inline item
+picker if ambiguous), builds a human-readable prompt, and stages a
+`pending_actions` row. `apply_request`/`apply_report` do the ledger write
+AND the immediate PIC DM once the worker actually confirms — called only
+from handlers/confirm.py's dispatch table. Moving the PIC notification to
+apply time (instead of firing it the moment the command was typed) means
+the PIC is notified only once the worker has confirmed, not on a report
+the worker goes on to cancel.
 """
 
 from __future__ import annotations
@@ -11,9 +17,7 @@ from __future__ import annotations
 import logging
 from decimal import Decimal
 
-from telegram import Update
 from telegram.error import TelegramError
-from telegram.ext import ContextTypes
 
 from stockping.alert_events import insert_alert_event, set_alert_event_message_id
 from stockping.handlers.common import (
@@ -25,6 +29,7 @@ from stockping.handlers.common import (
     item_label,
     parse_qty,
 )
+from stockping.handlers.keyboards import stage_and_send_confirm, stage_item_picker
 from stockping.items import Item, resolve_item
 from stockping.transactions import insert_transaction
 from stockping.workers import Worker, get_active_pic
@@ -33,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 USAGE_REQUEST = "Usage: /request <item> <qty> [note]"
 USAGE_REPORT = "Usage: /report <damaged|missing> <item> <qty> [note]"
+REQUEST_CANCELLED_TEXT = "❌ Request cancelled."
+REPORT_CANCELLED_TEXT = "❌ Report cancelled."
 
 # bot-spec.md §2's /report keyword -> transactions.type (schema.sql's CHECK
 # constraint spells the type "damage", but the command word is "damaged").
@@ -63,6 +70,10 @@ def build_request_worker_reply(item: Item, qty: Decimal) -> str:
     return f"📨 Request sent to PIC: {item_label(item, qty)}."
 
 
+def build_request_stage_prompt(item: Item, qty: Decimal) -> str:
+    return f"Request {item_label(item, qty)} from the PIC?"
+
+
 def build_request_pic_message(worker_name: str, item: Item, qty: Decimal, note: str | None) -> str:
     base = f"📨 Request from {worker_name}: {item_label(item, qty)}."
     if note:
@@ -75,6 +86,11 @@ def build_report_worker_reply(item: Item, qty: Decimal, type_: str) -> str:
     return f"🛠️ Recorded: {format_qty(qty)} {item.unit} {item.code} {verb}. PIC notified."
 
 
+def build_report_stage_prompt(item: Item, qty: Decimal, type_: str) -> str:
+    verb = _TYPE_TO_VERB[type_]
+    return f"Report {format_qty(qty)} {item.unit} {item.code} {verb}? The PIC will be notified."
+
+
 def build_report_pic_message(type_: str, item: Item, qty: Decimal, worker_name: str, note: str | None) -> str:
     label = _TYPE_TO_LABEL[type_]
     base = f"⚠️ {label} — {item.code} x{format_qty(qty)}, reported by {worker_name}"
@@ -83,7 +99,7 @@ def build_report_pic_message(type_: str, item: Item, qty: Decimal, worker_name: 
     return base
 
 
-# ── PIC notification (shared by /request and /report) ───────────────────
+# ── PIC notification (shared by apply_request/apply_report) ─────────────
 
 
 async def _notify_pic(bot, conn, *, item_id: int, type_: str, transaction_id: int, message_text: str) -> None:
@@ -118,10 +134,10 @@ async def _notify_pic(bot, conn, *, item_id: int, type_: str, transaction_id: in
         logger.exception("notify_pic failed idempotency_key=%s", idempotency_key)
 
 
-# ── async handlers ───────────────────────────────────────────────────────
+# ── async handlers (stage only — write + notify happen in apply_*) ──────
 
 
-async def request_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def request_command(update, context) -> None:
     worker: Worker = context.user_data["worker"]
     message = update.effective_message
 
@@ -145,28 +161,33 @@ async def request_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         async with pool.connection() as conn:
             match = await resolve_item(conn, item_query)
             if match.item is None:
+                if len(match.candidates) >= 2:
+                    await stage_item_picker(
+                        conn, message, telegram_id=worker.telegram_id,
+                        candidates=match.candidates, resume_action_type="request",
+                        resume_payload={"qty": str(qty), "note": note},
+                    )
+                    return
                 await message.reply_text(build_item_not_found_reply(item_query, match.suggestion, "request", qty_text))
                 return
             item = match.item
 
-            result = await insert_transaction(
-                conn, item_id=item.id, worker_id=worker.id, type="request", qty=qty, note=note
-            )
-            pic_message = build_request_pic_message(worker.name, item, qty, note)
-            await _notify_pic(
-                context.bot, conn,
-                item_id=item.id, type_="request", transaction_id=result.transaction_id, message_text=pic_message,
+            prompt = build_request_stage_prompt(item, qty)
+            payload = {"item_id": item.id, "item_code": item.code, "qty": str(qty), "note": note}
+            await stage_and_send_confirm(
+                conn, message, telegram_id=worker.telegram_id, action_type="request", payload=payload, prompt=prompt
             )
     except Exception:
-        logger.exception("request failed telegram_id=%s item=%s qty=%s", worker.telegram_id, item_query, qty_text)
+        logger.exception(
+            "request staging failed telegram_id=%s item=%s qty=%s", worker.telegram_id, item_query, qty_text
+        )
         await message.reply_text(DB_ERROR_TEXT)
         return
 
-    logger.info("request telegram_id=%s item=%s qty=%s", worker.telegram_id, item.code, qty)
-    await message.reply_text(build_request_worker_reply(item, qty))
+    logger.info("request staged telegram_id=%s item=%s qty=%s", worker.telegram_id, item_query, qty)
 
 
-async def report_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def report_command(update, context) -> None:
     worker: Worker = context.user_data["worker"]
     message = update.effective_message
 
@@ -194,24 +215,66 @@ async def report_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         async with pool.connection() as conn:
             match = await resolve_item(conn, item_query)
             if match.item is None:
+                if len(match.candidates) >= 2:
+                    await stage_item_picker(
+                        conn, message, telegram_id=worker.telegram_id,
+                        candidates=match.candidates, resume_action_type="report",
+                        resume_payload={"type": type_, "qty": str(qty), "note": note},
+                    )
+                    return
                 await message.reply_text(build_item_not_found_reply(item_query, match.suggestion, "report", qty_text))
                 return
             item = match.item
 
-            result = await insert_transaction(
-                conn, item_id=item.id, worker_id=worker.id, type=type_, qty=qty, note=note
-            )
-            pic_message = build_report_pic_message(type_, item, qty, worker.name, note)
-            await _notify_pic(
-                context.bot, conn,
-                item_id=item.id, type_=type_, transaction_id=result.transaction_id, message_text=pic_message,
+            prompt = build_report_stage_prompt(item, qty, type_)
+            payload = {"item_id": item.id, "item_code": item.code, "type": type_, "qty": str(qty), "note": note}
+            await stage_and_send_confirm(
+                conn, message, telegram_id=worker.telegram_id, action_type="report", payload=payload, prompt=prompt
             )
     except Exception:
         logger.exception(
-            "report failed telegram_id=%s kind=%s item=%s qty=%s", worker.telegram_id, kind_text, item_query, qty_text
+            "report staging failed telegram_id=%s kind=%s item=%s qty=%s",
+            worker.telegram_id, kind_text, item_query, qty_text,
         )
         await message.reply_text(DB_ERROR_TEXT)
         return
 
-    logger.info("report telegram_id=%s type=%s item=%s qty=%s", worker.telegram_id, type_, item.code, qty)
-    await message.reply_text(build_report_worker_reply(item, qty, type_))
+    logger.info("report staged telegram_id=%s type=%s item=%s qty=%s", worker.telegram_id, type_, item_query, qty)
+
+
+# ── apply functions (write + notify — called only from confirm.py) ──────
+
+
+async def apply_request(conn, *, bot, worker: Worker, payload: dict) -> str:
+    item_id = payload["item_id"]
+    item_code = payload["item_code"]
+    qty = Decimal(payload["qty"])
+    note = payload.get("note")
+
+    result = await insert_transaction(conn, item_id=item_id, worker_id=worker.id, type="request", qty=qty, note=note)
+    item = result.item
+    pic_message = build_request_pic_message(worker.name, item, qty, note)
+    await _notify_pic(
+        bot, conn, item_id=item_id, type_="request", transaction_id=result.transaction_id, message_text=pic_message
+    )
+
+    logger.info("request telegram_id=%s item=%s qty=%s", worker.telegram_id, item_code, qty)
+    return build_request_worker_reply(item, qty)
+
+
+async def apply_report(conn, *, bot, worker: Worker, payload: dict) -> str:
+    item_id = payload["item_id"]
+    item_code = payload["item_code"]
+    type_ = payload["type"]
+    qty = Decimal(payload["qty"])
+    note = payload.get("note")
+
+    result = await insert_transaction(conn, item_id=item_id, worker_id=worker.id, type=type_, qty=qty, note=note)
+    item = result.item
+    pic_message = build_report_pic_message(type_, item, qty, worker.name, note)
+    await _notify_pic(
+        bot, conn, item_id=item_id, type_=type_, transaction_id=result.transaction_id, message_text=pic_message
+    )
+
+    logger.info("report telegram_id=%s type=%s item=%s qty=%s", worker.telegram_id, type_, item_code, qty)
+    return build_report_worker_reply(item, qty, type_)
