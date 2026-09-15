@@ -21,6 +21,7 @@ from stockping.config import Config
 from stockping.db import create_pool
 from stockping.handlers.basic import help_command, registration_gate, start
 from stockping.handlers.ledger import confirmation_reply, restock_command, use_command
+from stockping.handlers.reports import report_command, request_command
 
 logger = logging.getLogger("stockping")
 
@@ -49,6 +50,8 @@ def build_application(config: Config) -> Application:
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("use", use_command))
     application.add_handler(CommandHandler("restock", restock_command))
+    application.add_handler(CommandHandler("request", request_command))
+    application.add_handler(CommandHandler("report", report_command))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, confirmation_reply))
 
     return application

@@ -10,12 +10,20 @@ them to Telegram and Postgres.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from stockping.handlers.common import (
+    DB_ERROR_TEXT,
+    QTY_NOT_POSITIVE_TEXT,
+    build_item_not_found_reply,
+    build_qty_not_numeric_reply,
+    format_qty,
+    parse_item_qty_note,
+    parse_qty,
+)
 from stockping.items import Item, resolve_item
 from stockping.pending_confirmations import (
     delete_pending_confirmation,
@@ -29,9 +37,7 @@ logger = logging.getLogger(__name__)
 
 USAGE_USE = "Usage: /use <item> <qty> [note]"
 USAGE_RESTOCK = "Usage: /restock <item> <qty> [note]"
-QTY_NOT_POSITIVE_TEXT = "Qty must be greater than 0."
 USE_CANCELLED_TEXT = "❌ Use cancelled."
-DB_ERROR_TEXT = "⚠️ Couldn't record that — please try again in a moment."
 
 # bot-spec.md §7: only a bare Y or N (case-insensitive) is the confirmation
 # path — anything else falls through to "ignore".
@@ -39,47 +45,7 @@ _CONFIRM_YES = "Y"
 _CONFIRM_NO = "N"
 
 
-# ── pure parsing/formatting helpers ─────────────────────────────────────
-
-
-def parse_item_qty_note(args: Sequence[str]) -> tuple[str, str, str | None] | None:
-    """Split `<item> <qty> [note...]` args. None if item or qty is missing."""
-    if len(args) < 2:
-        return None
-    item_query, qty_text, *rest = args
-    note = " ".join(rest) if rest else None
-    return item_query, qty_text, note
-
-
-def parse_qty(text: str) -> Decimal | None:
-    """A positive-or-not Decimal, or None if `text` isn't a plain finite number.
-
-    Decimal("nan")/Decimal("inf") parse without raising, so finiteness is
-    checked explicitly — those aren't valid quantities either.
-    """
-    try:
-        value = Decimal(text)
-    except InvalidOperation:
-        return None
-    return value if value.is_finite() else None
-
-
-def format_qty(value: Decimal) -> str:
-    """Whole numbers print bare ('8'), fractional ones keep their digits ('8.5')."""
-    integral = value.to_integral_value()
-    if value == integral:
-        return str(integral)
-    return str(value.normalize())
-
-
-def build_qty_not_numeric_reply(command: str) -> str:
-    return f"Qty must be a number: /{command} <item> <qty> [note]"
-
-
-def build_item_not_found_reply(query: str, suggestion: str | None, command: str, qty_text: str) -> str:
-    if suggestion:
-        return f"❓ No item '{query}'. Did you mean {suggestion}? Reply /{command} {suggestion} {qty_text}"
-    return f"❓ No item '{query}'."
+# ── pure formatting helpers specific to /use and /restock ────────────────
 
 
 def build_use_success_reply(item: Item, qty: Decimal, new_qty: Decimal) -> str:
@@ -142,9 +108,10 @@ async def use_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 await message.reply_text(build_use_confirm_prompt(item, resulting_qty))
                 return
 
-            updated_item = await insert_transaction(
+            result = await insert_transaction(
                 conn, item_id=item.id, worker_id=worker.id, type="use", qty=qty, note=note
             )
+            updated_item = result.item
     except Exception:
         logger.exception("use failed telegram_id=%s item=%s qty=%s", worker.telegram_id, item_query, qty_text)
         await message.reply_text(DB_ERROR_TEXT)
@@ -185,9 +152,10 @@ async def restock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 return
             item = match.item
 
-            updated_item = await insert_transaction(
+            result = await insert_transaction(
                 conn, item_id=item.id, worker_id=worker.id, type="restock", qty=qty, note=note
             )
+            updated_item = result.item
     except Exception:
         logger.exception("restock failed telegram_id=%s item=%s qty=%s", worker.telegram_id, item_query, qty_text)
         await message.reply_text(DB_ERROR_TEXT)
@@ -231,9 +199,10 @@ async def confirmation_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 await message.reply_text(USE_CANCELLED_TEXT)
                 return
 
-            updated_item = await insert_transaction(
+            result = await insert_transaction(
                 conn, item_id=pending.item_id, worker_id=worker.id, type="use", qty=pending.qty, note=pending.note
             )
+            updated_item = result.item
     except Exception:
         logger.exception("use-confirm failed telegram_id=%s", worker.telegram_id)
         await message.reply_text(DB_ERROR_TEXT)

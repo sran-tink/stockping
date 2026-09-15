@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 from stockping.handlers import ledger
 from stockping.items import Item, ItemMatch
 from stockping.pending_confirmations import PendingConfirmation
+from stockping.transactions import TransactionResult
 from stockping.workers import Worker
 
 
@@ -117,7 +118,7 @@ async def test_use_item_not_found_with_suggestion(monkeypatch):
 async def test_use_within_stock_records_transaction(monkeypatch):
     monkeypatch.setattr(ledger, "resolve_item", AsyncMock(return_value=ItemMatch(item=ITEM)))
     updated = Item(**{**ITEM.__dict__, "current_qty": Decimal("6")})
-    insert = AsyncMock(return_value=updated)
+    insert = AsyncMock(return_value=TransactionResult(transaction_id=101, item=updated))
     monkeypatch.setattr(ledger, "insert_transaction", insert)
     upsert_pending = AsyncMock(side_effect=AssertionError("must not create a pending confirmation"))
     monkeypatch.setattr(ledger, "upsert_pending_confirmation", upsert_pending)
@@ -180,7 +181,7 @@ async def test_restock_missing_args_shows_usage(monkeypatch):
 async def test_restock_records_transaction_and_never_checks_pending_confirmations(monkeypatch):
     monkeypatch.setattr(ledger, "resolve_item", AsyncMock(return_value=ItemMatch(item=ITEM)))
     updated = Item(**{**ITEM.__dict__, "current_qty": Decimal("18")})
-    insert = AsyncMock(return_value=updated)
+    insert = AsyncMock(return_value=TransactionResult(transaction_id=102, item=updated))
     monkeypatch.setattr(ledger, "insert_transaction", insert)
     message = make_message()
     update = make_update(message)
@@ -240,7 +241,7 @@ async def test_confirmation_yes_ledgers_the_use_and_clears_the_pending_row(monke
     delete = AsyncMock()
     monkeypatch.setattr(ledger, "delete_pending_confirmation", delete)
     updated = Item(**{**ITEM.__dict__, "current_qty": Decimal("-2")})
-    insert = AsyncMock(return_value=updated)
+    insert = AsyncMock(return_value=TransactionResult(transaction_id=103, item=updated))
     monkeypatch.setattr(ledger, "insert_transaction", insert)
     message = make_message("y")
     update = make_update(message)

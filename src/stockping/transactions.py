@@ -32,6 +32,18 @@ class Transaction:
     created_at: datetime
 
 
+@dataclass(frozen=True)
+class TransactionResult:
+    """What `insert_transaction` returns: the new ledger row's id (needed by
+    /request and /report to build an alert idempotency key — data-model.md
+    §2 keys damage/missing/request alerts on the transaction id) plus the
+    item's post-trigger state.
+    """
+
+    transaction_id: int
+    item: Item
+
+
 async def insert_transaction(
     conn: AsyncConnection,
     *,
@@ -40,8 +52,8 @@ async def insert_transaction(
     type: TransactionType,
     qty: Decimal,
     note: str | None,
-) -> Item:
-    """Insert a ledger row and return the item's post-trigger state.
+) -> TransactionResult:
+    """Insert a ledger row and return its id plus the item's post-trigger state.
 
     The INSERT and the trigger's UPDATE of items.current_qty run inside
     the same statement's transaction, so the follow-up SELECT below always
@@ -52,9 +64,11 @@ async def insert_transaction(
             """
             INSERT INTO transactions (item_id, worker_id, type, qty, note)
             VALUES (%s, %s, %s, %s, %s)
+            RETURNING id
             """,
             (item_id, worker_id, type, qty, note),
         )
+        inserted = await cur.fetchone()
         await cur.execute(
             """
             SELECT id, code, name, unit, current_qty, reorder_threshold, is_active
@@ -64,4 +78,4 @@ async def insert_transaction(
             (item_id,),
         )
         row = await cur.fetchone()
-    return Item(**row)
+    return TransactionResult(transaction_id=inserted["id"], item=Item(**row))

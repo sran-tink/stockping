@@ -27,23 +27,7 @@ Working around it by logging a fake `missing` would fire a damage/missing PIC al
 
 ---
 
-## 2. Multiple PICs are undefined, and Telegram won't DM a PIC who hasn't started the bot
-
-**Blocks:** milestone 3 (first PIC notifications).
-
-**Two separate problems in one area.**
-
-**Multiple PICs.** `workers.role` is `worker` or `pic`, and the specs say "DM the PIC" throughout — singular, never defined. If two rows have `role='pic'`: who receives the DM? Does either one acknowledging stop the escalation? Reply-threaded acks make this concrete — each PIC's DM gets a *different* `telegram_message_id`, so one `alert_events` row can't track both. You'd need one row per recipient, or a separate `alert_deliveries` table.
-
-*Recommendation:* v1 assumes exactly one active PIC, enforced with a partial unique index (`CREATE UNIQUE INDEX ON workers ((role)) WHERE role = 'pic' AND is_active`). Revisit when a second PIC actually exists.
-
-**The /start constraint.** A Telegram bot **cannot initiate a DM to a user who has never pressed /start** — the send fails with HTTP 403 "bot can't initiate conversation with a user". So the PIC must start the bot before any alert can reach them, or every notification silently fails. This is a deployment blocker if it's discovered late.
-
-*Recommendation:* document it as a deployment step, handle the 403 explicitly (log it loudly, don't let it kill the evaluator tick), and consider a startup check that warns if the configured PIC has no recorded chat.
-
----
-
-## 3. No way to onboard a worker without SQL (partially resolved)
+## 2. No way to onboard a worker without SQL (partially resolved)
 
 **Blocks:** nothing technically, but it's the first thing that will hurt in real use.
 
@@ -57,7 +41,7 @@ Registration is a manual `INSERT` into `workers` (`bot-spec.md` §2). But `teleg
 
 ---
 
-## 4. `/digest` is pull-only but described as a daily summary
+## 3. `/digest` is pull-only but described as a daily summary
 
 **Blocks:** milestone 5.
 

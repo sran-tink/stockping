@@ -23,6 +23,11 @@ CREATE TABLE workers (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- v1 assumes exactly one active PIC (bot-spec.md §4) — multiple active PICs
+-- are undefined (which one gets DM'd, which ack resolves an alert). This
+-- index makes that assumption a hard guarantee instead of a convention.
+CREATE UNIQUE INDEX idx_workers_single_active_pic ON workers ((role)) WHERE role = 'pic' AND is_active;
+
 -- ── items ───────────────────────────────────────────────────────────────
 -- current_qty is a derived cache — see the trigger below. Both quantity
 -- columns are NOT NULL: a NULL in either makes the low-stock comparison

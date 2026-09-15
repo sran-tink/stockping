@@ -62,6 +62,10 @@ Reply:    cutting_oil — 8 litre (LOW)
 
 ## 4. PIC Notifications
 
+v1 assumes exactly **one active PIC** (`workers.role = 'pic' AND is_active`), enforced by a partial unique index (`schema.sql`'s `idx_workers_single_active_pic`) — a second concurrent active PIC is a constraint violation, not a silently-ambiguous state. Multiple PICs are out of scope for v1 (see `KIV.md`'s now-settled note).
+
+Telegram **cannot DM a user who has never pressed /start** — the send fails with a `Forbidden` (403) error. If the configured PIC hasn't started the bot yet, every notification below silently fails at the Telegram API; the handler catches this, logs it loudly, and does not fail the worker's own command (the ledger write already succeeded). This must be a documented deployment step: the PIC presses /start before relying on alerts.
+
 | Event | Trigger | Latency | Dedupe/Cooldown |
 |---|---|---|---|
 | Low stock | Evaluator, 60 s cycle | ≤2 min after crossing | One alert per low-stock *episode* (re-armed when stock recovers above threshold), plus a 4-hour re-alert while it stays low — see `data-model.md` → `item_alert_state` |
