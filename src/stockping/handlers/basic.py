@@ -81,6 +81,7 @@ def build_help_text(role: str) -> str:
         "/restock <item> <qty> [note] — log a restock",
         "/request <item> <qty> [note] — request from the PIC",
         "/report <damaged|missing> <item> <qty> [note] — report damage or a missing item",
+        "/list [search] — browse or search items and current stock",
     ]
     if role == "pic":
         lines += [

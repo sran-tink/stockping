@@ -93,3 +93,4 @@ Tests run against a real Postgres database built from `schema.sql` once per sess
 3. /request, /report (damage/missing) + immediate PIC notifications
 4. Evaluator: low-stock check + cooldown
 5. PIC commands: /low, /stock, /digest
+6. /list [search] (FR-5, bot-spec.md §2)

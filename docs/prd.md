@@ -71,3 +71,4 @@ StockPing is an internal, Telegram-based inventory tracking tool for small manuf
 3. /request, /report + immediate PIC notifications
 4. Evaluator: low-stock check + cooldown
 5. PIC commands: /low, /stock, /digest
+6. /list [search]

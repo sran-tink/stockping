@@ -23,6 +23,7 @@ from stockping.db import create_pool
 from stockping.evaluator import evaluator_tick
 from stockping.handlers.alerts import plain_text_reply
 from stockping.handlers.basic import help_command, registration_gate, start
+from stockping.handlers.catalog import list_command
 from stockping.handlers.ledger import restock_command, use_command
 from stockping.handlers.pic import (
     additem_command,
@@ -68,6 +69,7 @@ def build_application(config: Config) -> Application:
     application.add_handler(CommandHandler("restock", restock_command))
     application.add_handler(CommandHandler("request", request_command))
     application.add_handler(CommandHandler("report", report_command))
+    application.add_handler(CommandHandler("list", list_command))
     application.add_handler(CommandHandler("low", low_command))
     application.add_handler(CommandHandler("stock", stock_command))
     application.add_handler(CommandHandler("digest", digest_command))
