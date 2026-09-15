@@ -52,7 +52,7 @@ CREATE TABLE transactions (
     id         SERIAL PRIMARY KEY,
     item_id    INTEGER NOT NULL REFERENCES items (id),
     worker_id  INTEGER NOT NULL REFERENCES workers (id),
-    type       TEXT NOT NULL CHECK (type IN ('use', 'restock', 'adjustment', 'damage', 'missing', 'request')),
+    type       TEXT NOT NULL CHECK (type IN ('use', 'restock', 'adjustment_up', 'adjustment_down', 'damage', 'missing', 'request')),
     qty        NUMERIC(10, 2) NOT NULL CHECK (qty > 0),
     note       TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -132,8 +132,8 @@ INSERT INTO digest_state (id) VALUES (1);
 CREATE FUNCTION apply_stock_delta() RETURNS trigger AS $$
 BEGIN
     UPDATE items SET current_qty = current_qty + (CASE
-        WHEN NEW.type IN ('restock', 'adjustment') THEN NEW.qty
-        WHEN NEW.type IN ('use', 'damage', 'missing') THEN -NEW.qty
+        WHEN NEW.type IN ('restock', 'adjustment_up') THEN NEW.qty
+        WHEN NEW.type IN ('use', 'damage', 'missing', 'adjustment_down') THEN -NEW.qty
         ELSE 0
     END)
     WHERE items.id = NEW.item_id;

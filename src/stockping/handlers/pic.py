@@ -1,7 +1,7 @@
 """PIC-only commands: `/low`, `/stock`, `/digest`, `/additem`,
-`/setthreshold`, `/adduser` — bot-spec.md §3, plus `/adduser` from KIV.md's
-now-settled worker-onboarding item (option b: a PIC command, since no
-milestone before this one had a PIC-only command to hang it on).
+`/setthreshold`, `/adduser`, `/count` — bot-spec.md §3, plus `/adduser` and
+`/count` from KIV.md's now-settled items (both needed a PIC command to
+hang off, which didn't exist before this milestone).
 
 Every handler here starts with the same role check — bot-spec.md §5's
 "This command is for the PIC only." reply — since registration_gate only
@@ -32,7 +32,13 @@ from stockping.handlers.common import (
     parse_qty,
 )
 from stockping.items import Item, get_low_stock_items, insert_item, item_code_exists, resolve_item, update_item_threshold
-from stockping.transactions import TransactionLogEntry, TypeTotals, get_recent_transactions_for_item, get_totals_since
+from stockping.transactions import (
+    TransactionLogEntry,
+    TypeTotals,
+    get_recent_transactions_for_item,
+    get_totals_since,
+    insert_transaction,
+)
 from stockping.workers import Worker, get_active_pic, insert_worker, telegram_id_exists
 
 logger = logging.getLogger(__name__)
@@ -41,21 +47,30 @@ USAGE_STOCK = "Usage: /stock <item>"
 USAGE_ADDITEM = "Usage: /additem <code> <unit> <threshold> <name...>"
 USAGE_SETTHRESHOLD = "Usage: /setthreshold <item> <qty>"
 USAGE_ADDUSER = "Usage: /adduser <telegram_id> <name> <role>"
+USAGE_COUNT = "Usage: /count <item> <actual_qty>"
 THRESHOLD_NOT_VALID_TEXT = "Threshold must be a number ≥ 0."
+COUNT_QTY_NOT_VALID_TEXT = "Count must be a number ≥ 0."
 ITEM_CODE_HAS_SPACES_TEXT = "Item code can't contain spaces."
 
 _VALID_ROLES = {"worker", "pic"}
 
+# KIV.md's now-settled "adjustment can only increase stock" item: the type
+# is split so qty stays always-positive (CLAUDE.md's Hard Constraints)
+# while still allowing a physical count to correct stock downward.
+_UP = "adjustment_up"
+_DOWN = "adjustment_down"
+
 # bot-spec.md §3's /digest: today's totals grouped by type, in a fixed
 # reading order (usage first, then supply, then problems).
-_DIGEST_TYPE_ORDER = ["use", "restock", "request", "damage", "missing", "adjustment"]
+_DIGEST_TYPE_ORDER = ["use", "restock", "request", "damage", "missing", _UP, _DOWN]
 _DIGEST_TYPE_LABELS = {
     "use": "Uses",
     "restock": "Restocks",
     "request": "Requests",
     "damage": "Damage",
     "missing": "Missing",
-    "adjustment": "Adjustments",
+    _UP: "Adjustments (up)",
+    _DOWN: "Adjustments (down)",
 }
 
 
@@ -72,6 +87,15 @@ def parse_additem_args(args) -> tuple[str, str, str, str] | None:
 
 
 def parse_setthreshold_args(args) -> tuple[str, str] | None:
+    if len(args) < 2:
+        return None
+    return args[0], args[1]
+
+
+def parse_count_args(args) -> tuple[str, str] | None:
+    """`<item> <actual_qty>` — KIV.md's now-settled adjustment item: the PIC
+    reports what they physically counted, not a difference, since asking
+    for a difference is more error-prone."""
     if len(args) < 2:
         return None
     return args[0], args[1]
@@ -121,7 +145,7 @@ def build_stock_reply(item: Item, entries: list[TransactionLogEntry], site_tz: Z
     lines.append(f"Last {len(entries)}:")
     for entry in entries:
         local = entry.created_at.astimezone(site_tz)
-        sign = "+" if entry.type in ("restock", "adjustment") else ("" if entry.type == "request" else "-")
+        sign = "+" if entry.type in ("restock", _UP) else ("" if entry.type == "request" else "-")
         note_suffix = f' "{entry.note}"' if entry.note else ""
         lines.append(f"{local:%Y-%m-%d %H:%M} {entry.worker_name} {entry.type} {sign}{format_qty(entry.qty)}{note_suffix}")
     return "\n".join(lines)
@@ -160,6 +184,17 @@ def build_setthreshold_reply(item: Item) -> str:
 
 def build_adduser_reply(worker: Worker) -> str:
     return f"✅ Added {worker.name} as {worker.role} (ID {worker.telegram_id})."
+
+
+def build_count_reply(item: Item, old_qty: Decimal, new_qty: Decimal) -> str:
+    delta = new_qty - old_qty
+    if delta == 0:
+        return f"✅ {item.code} already matches: {format_qty(old_qty)} {item.unit}. No change made."
+    sign = "+" if delta > 0 else ""
+    return (
+        f"✅ Count recorded: {item.code} was {format_qty(old_qty)}, "
+        f"now {format_qty(new_qty)} {item.unit} ({sign}{format_qty(delta)})."
+    )
 
 
 # ── async handlers ───────────────────────────────────────────────────────
@@ -362,3 +397,55 @@ async def adduser_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     logger.info("adduser telegram_id=%s new_telegram_id=%s role=%s", worker.telegram_id, telegram_id, role)
     await message.reply_text(build_adduser_reply(new_worker))
+
+
+async def count_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """`/count <item> <actual_qty>` — KIV.md's now-settled adjustment item:
+    the PIC reports what they physically counted, and the bot computes and
+    ledgers the delta as adjustment_up/adjustment_down, whichever applies.
+    """
+    worker: Worker = context.user_data["worker"]
+    message = update.effective_message
+    if worker.role != "pic":
+        await message.reply_text(PIC_ONLY_TEXT)
+        return
+
+    parsed = parse_count_args(context.args)
+    if parsed is None:
+        await message.reply_text(USAGE_COUNT)
+        return
+    item_query, actual_qty_text = parsed
+
+    actual_qty = parse_qty(actual_qty_text)
+    if actual_qty is None or actual_qty < 0:
+        await message.reply_text(COUNT_QTY_NOT_VALID_TEXT)
+        return
+
+    pool = context.bot_data["pool"]
+    try:
+        async with pool.connection() as conn:
+            match = await resolve_item(conn, item_query)
+            if match.item is None:
+                await message.reply_text(
+                    build_item_not_found_reply(item_query, match.suggestion, "count", actual_qty_text)
+                )
+                return
+            item = match.item
+            old_qty = item.current_qty
+            delta = actual_qty - old_qty
+
+            if delta == 0:
+                new_qty = old_qty
+            else:
+                type_ = _UP if delta > 0 else _DOWN
+                result = await insert_transaction(
+                    conn, item_id=item.id, worker_id=worker.id, type=type_, qty=abs(delta), note="physical count"
+                )
+                new_qty = result.item.current_qty
+    except Exception:
+        logger.exception("count failed telegram_id=%s item=%s qty=%s", worker.telegram_id, item_query, actual_qty_text)
+        await message.reply_text(DB_ERROR_TEXT)
+        return
+
+    logger.info("count telegram_id=%s item=%s old_qty=%s new_qty=%s", worker.telegram_id, item.code, old_qty, new_qty)
+    await message.reply_text(build_count_reply(item, old_qty, new_qty))

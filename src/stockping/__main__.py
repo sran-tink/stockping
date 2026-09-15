@@ -27,6 +27,7 @@ from stockping.handlers.ledger import restock_command, use_command
 from stockping.handlers.pic import (
     additem_command,
     adduser_command,
+    count_command,
     digest_command,
     low_command,
     setthreshold_command,
@@ -73,6 +74,7 @@ def build_application(config: Config) -> Application:
     application.add_handler(CommandHandler("additem", additem_command))
     application.add_handler(CommandHandler("setthreshold", setthreshold_command))
     application.add_handler(CommandHandler("adduser", adduser_command))
+    application.add_handler(CommandHandler("count", count_command))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, plain_text_reply))
 
     application.job_queue.run_repeating(evaluator_tick, interval=EVALUATOR_INTERVAL_SECONDS, first=EVALUATOR_INTERVAL_SECONDS)

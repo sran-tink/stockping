@@ -43,12 +43,12 @@ Both qty columns are `NOT NULL`: a NULL in either makes `current_qty <= reorder_
 | id | SERIAL PK | |
 | item_id | FK → items.id | |
 | worker_id | FK → workers.id | Who logged it |
-| type | TEXT | One of: `use`, `restock`, `adjustment`, `damage`, `missing`, `request` |
+| type | TEXT | One of: `use`, `restock`, `adjustment_up`, `adjustment_down`, `damage`, `missing`, `request` |
 | qty | NUMERIC(10,2) | **Always positive** — direction comes from `type` |
 | note | TEXT NULL | Optional free-text context |
 | created_at | TIMESTAMPTZ | Default now() |
 
-Rules: **no UPDATE, no DELETE, ever.** The application only INSERTs. Sign convention: `use`, `damage`, `missing` subtract from stock; `restock`, `adjustment` add; `request` has no stock effect. `adjustment` exists for physical-count corrections (positive or implied negative via re-count).
+Rules: **no UPDATE, no DELETE, ever.** The application only INSERTs. Sign convention: `use`, `damage`, `missing`, `adjustment_down` subtract from stock; `restock`, `adjustment_up` add; `request` has no stock effect. `adjustment_up`/`adjustment_down` exist for physical-count corrections — `/count <item> <actual_qty>` (bot-spec.md §3) computes the delta from `current_qty` and writes whichever direction applies, so `qty` stays always-positive instead of needing a signed adjustment (KIV.md's now-settled item on this).
 
 ### alert_events
 | Column | Type | Notes |
@@ -135,8 +135,8 @@ Rule: written when a `/use` would take `current_qty` negative and the worker has
 CREATE OR REPLACE FUNCTION apply_stock_delta() RETURNS trigger AS $$
 BEGIN
   UPDATE items SET current_qty = current_qty + (CASE
-    WHEN NEW.type IN ('restock', 'adjustment') THEN NEW.qty
-    WHEN NEW.type IN ('use', 'damage', 'missing') THEN -NEW.qty
+    WHEN NEW.type IN ('restock', 'adjustment_up') THEN NEW.qty
+    WHEN NEW.type IN ('use', 'damage', 'missing', 'adjustment_down') THEN -NEW.qty
     ELSE 0
   END)
   WHERE items.id = NEW.item_id;
@@ -153,7 +153,7 @@ FOR EACH ROW EXECUTE FUNCTION apply_stock_delta();
 Equivalent reference formula — the invariant tests assert against it by recomputing from the ledger:
 
 ```
-current_qty = SUM(+qty for restock/adjustment) - SUM(qty for use/damage/missing)
+current_qty = SUM(+qty for restock/adjustment_up) - SUM(qty for use/damage/missing/adjustment_down)
 ```
 
 Optional guard trigger (recommended): reject direct UPDATE/INSERT of `current_qty` on `items` except by `apply_stock_delta()`, so no code path can bypass the ledger.
@@ -174,7 +174,8 @@ CREATE INDEX idx_alert_events_message ON alert_events (telegram_message_id);
 |---|---|---|---|
 | cutting_oil | restock | 10 | +10 |
 | cutting_oil | use | 2 | −2 (→ 8, below threshold 10) |
-| cutting_oil | adjustment | 5 | +5 (physical count correction) |
+| cutting_oil | adjustment_up | 5 | +5 (physical count found more) |
+| cutting_oil | adjustment_down | 2 | −2 (physical count found less) |
 | cutting_oil | damage | 1 | −1 |
 | cutting_oil | request | 3 | 0 (no stock effect) |
 

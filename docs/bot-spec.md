@@ -62,6 +62,7 @@ Every command below rejects a non-PIC sender with the "PIC-only command" reply i
 | `/additem <code> <unit> <threshold> <name...>` | Create item with 0 stock. Display name comes last because it contains spaces ("Cutting Oil 20W") — with it in the middle, positional parsing can't tell where the name ends and the unit begins |
 | `/setthreshold <item> <qty>` | Update reorder threshold |
 | `/adduser <telegram_id> <name...> <role>` | Register a worker or PIC without touching SQL (`KIV.md`'s now-settled onboarding item). `role` is last (`worker`/`pic`) since `name` is the only field that can contain spaces — the reverse of `/additem`'s ordering, same reasoning. Rejects a second active PIC (the same `idx_workers_single_active_pic` constraint from §4) and a `telegram_id` that's already registered, active or not |
+| `/count <item> <actual_qty>` | Correct stock to match a physical count (`KIV.md`'s now-settled adjustment item). The PIC reports what they counted, not a delta — asking for a difference is more error-prone. The bot computes `actual_qty - current_qty` and ledgers it as `adjustment_up` or `adjustment_down`, whichever applies, so `qty` stays always-positive (`data-model.md` §2). No ledger row if the count already matches |
 
 ```
 PIC:      /low
@@ -82,7 +83,8 @@ Reply:    📊 Digest for 2026-09-15
           Requests: 1 (qty 3)
           Damage: 1 (qty 1)
           Missing: 0 (qty 0)
-          Adjustments: 0 (qty 0)
+          Adjustments (up): 0 (qty 0)
+          Adjustments (down): 0 (qty 0)
           📉 Low stock (1): cutting_oil
           ⚠️ Unacknowledged after max escalations (1):
           - ⚠️ DAMAGED — vernier_caliper x1, reported by Ali
@@ -95,6 +97,10 @@ Reply:    ✅ cutting_oil threshold set to 5 litre.
 
 PIC:      /adduser 123456789 Ali Bin Ahmad worker
 Reply:    ✅ Added Ali Bin Ahmad as worker (ID 123456789).
+
+PIC:      /count cutting_oil 11
+Reply:    ✅ Count recorded: cutting_oil was 8, now 11 litre (+3).
+          (or "✅ cutting_oil already matches: 8 litre. No change made." if the count matches)
 ```
 
 ## 4. PIC Notifications

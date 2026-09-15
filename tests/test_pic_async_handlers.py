@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from stockping.handlers import pic
 from stockping.items import Item, ItemMatch
+from stockping.transactions import TransactionResult
 from stockping.workers import Worker
 
 
@@ -367,3 +368,106 @@ async def test_adduser_command_creates_the_worker(monkeypatch):
     await pic.adduser_command(update, context)
 
     assert reply_text_of(message) == "✅ Added Ali Bin Ahmad as worker (ID 123456789)."
+
+
+# ── /count ─────────────────────────────────────────────────────────────
+
+
+async def test_count_command_rejects_a_non_pic_sender(monkeypatch):
+    message = make_message()
+    update = make_update(message)
+    context = make_context(NON_PIC, args=["cutting_oil", "11"])
+
+    await pic.count_command(update, context)
+
+    assert reply_text_of(message) == pic.PIC_ONLY_TEXT
+
+
+async def test_count_command_missing_args_shows_usage(monkeypatch):
+    message = make_message()
+    update = make_update(message)
+    context = make_context(PIC, args=["cutting_oil"])
+
+    await pic.count_command(update, context)
+
+    assert reply_text_of(message) == pic.USAGE_COUNT
+
+
+async def test_count_command_rejects_a_negative_qty(monkeypatch):
+    message = make_message()
+    update = make_update(message)
+    context = make_context(PIC, args=["cutting_oil", "-1"])
+
+    await pic.count_command(update, context)
+
+    assert reply_text_of(message) == pic.COUNT_QTY_NOT_VALID_TEXT
+
+
+async def test_count_command_item_not_found(monkeypatch):
+    monkeypatch.setattr(pic, "resolve_item", AsyncMock(return_value=ItemMatch(item=None, suggestion=None)))
+    message = make_message()
+    update = make_update(message)
+    context = make_context(PIC, args=["nonexistent", "11"])
+
+    await pic.count_command(update, context)
+
+    assert "No item" in reply_text_of(message)
+
+
+async def test_count_command_records_an_increase_as_adjustment_up(monkeypatch):
+    monkeypatch.setattr(pic, "resolve_item", AsyncMock(return_value=ItemMatch(item=ITEM)))
+    updated = Item(**{**ITEM.__dict__, "current_qty": Decimal("11")})
+    insert = AsyncMock(return_value=TransactionResult(transaction_id=1, item=updated))
+    monkeypatch.setattr(pic, "insert_transaction", insert)
+    message = make_message()
+    update = make_update(message)
+    context = make_context(PIC, args=["cutting_oil", "11"])
+
+    await pic.count_command(update, context)
+
+    insert.assert_awaited_once_with(
+        None, item_id=ITEM.id, worker_id=PIC.id, type="adjustment_up", qty=Decimal("3"), note="physical count"
+    )
+    assert reply_text_of(message) == "✅ Count recorded: cutting_oil was 8, now 11 litre (+3)."
+
+
+async def test_count_command_records_a_decrease_as_adjustment_down(monkeypatch):
+    monkeypatch.setattr(pic, "resolve_item", AsyncMock(return_value=ItemMatch(item=ITEM)))
+    updated = Item(**{**ITEM.__dict__, "current_qty": Decimal("5")})
+    insert = AsyncMock(return_value=TransactionResult(transaction_id=1, item=updated))
+    monkeypatch.setattr(pic, "insert_transaction", insert)
+    message = make_message()
+    update = make_update(message)
+    context = make_context(PIC, args=["cutting_oil", "5"])
+
+    await pic.count_command(update, context)
+
+    insert.assert_awaited_once_with(
+        None, item_id=ITEM.id, worker_id=PIC.id, type="adjustment_down", qty=Decimal("3"), note="physical count"
+    )
+    assert reply_text_of(message) == "✅ Count recorded: cutting_oil was 8, now 5 litre (-3)."
+
+
+async def test_count_command_no_change_skips_the_ledger(monkeypatch):
+    monkeypatch.setattr(pic, "resolve_item", AsyncMock(return_value=ItemMatch(item=ITEM)))
+    insert = AsyncMock(side_effect=AssertionError("must not ledger a no-op count"))
+    monkeypatch.setattr(pic, "insert_transaction", insert)
+    message = make_message()
+    update = make_update(message)
+    context = make_context(PIC, args=["cutting_oil", "8"])
+
+    await pic.count_command(update, context)
+
+    insert.assert_not_awaited()
+    assert reply_text_of(message) == "✅ cutting_oil already matches: 8 litre. No change made."
+
+
+async def test_count_command_db_error_replies_generic_message(monkeypatch):
+    monkeypatch.setattr(pic, "resolve_item", AsyncMock(side_effect=RuntimeError("boom")))
+    message = make_message()
+    update = make_update(message)
+    context = make_context(PIC, args=["cutting_oil", "11"])
+
+    await pic.count_command(update, context)  # must not raise
+
+    assert reply_text_of(message) == pic.DB_ERROR_TEXT

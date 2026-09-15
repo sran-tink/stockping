@@ -63,7 +63,7 @@ Telegram (workers + PIC) ──▶ Python process
 - NEVER update or delete rows in `transactions` — it is an append-only ledger.
 - Every stock change is an INSERT into `transactions` first. Applications never write `current_qty` directly; the Postgres trigger on `transactions` maintains it.
 - The trigger applies an incremental delta (`current_qty + NEW.qty`, signed by type) — never change it to re-SUM the ledger. A full recompute loses concurrent writes under READ COMMITTED. See `docs/data-model.md` §3.
-- `qty` is always a positive number. Direction comes from the transaction `type` (`use`/`damage`/`missing` = subtract, `restock`/`adjustment` = add, `request` = no effect).
+- `qty` is always a positive number. Direction comes from the transaction `type` (`use`/`damage`/`missing`/`adjustment_down` = subtract, `restock`/`adjustment_up` = add, `request` = no effect).
 - `current_qty` may go negative by design (`/use` exceeding stock, after a Y/N confirm) — never add a guard that blocks a transaction for insufficient stock; a negative balance is a signal to investigate, not an error to prevent.
 - Alert notifications use an idempotency key so a retry never double-notifies. Reported events (damage/missing/request) key on the transaction id; low-stock keys on the alert claim. Never key on the date — two reports for one item on one day would collide and the second would be silently dropped.
 - All secrets (bot token, DB password) come from environment variables, never hardcoded.
@@ -72,7 +72,7 @@ Telegram (workers + PIC) ──▶ Python process
 ## Database
 
 - Schema is created from `schema.sql` — run it directly with psql; no migration tool in v1.
-- Tables: workers, items, transactions (append-only), alert_events, item_alert_state, pending_confirmations.
+- Tables: workers, items, transactions (append-only), alert_events, item_alert_state, pending_confirmations, digest_state.
 - DB access: one `psycopg_pool.AsyncConnectionPool` opened at startup and shared by bot handlers and the evaluator. Every query goes through `async with pool.connection() as conn:` — never sync psycopg, never `asyncio.to_thread()` wrapping it. One pool, one style, everywhere in the codebase.
 - Open design questions that aren't settled yet live in `KIV.md` — check it before building anything it touches.
 

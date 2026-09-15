@@ -18,7 +18,7 @@ from psycopg import AsyncConnection
 from stockping.items import Item
 
 # Matches the CHECK constraint on transactions.type in schema.sql.
-TransactionType = str  # "use" | "restock" | "adjustment" | "damage" | "missing" | "request"
+TransactionType = str  # "use" | "restock" | "adjustment_up" | "adjustment_down" | "damage" | "missing" | "request"
 
 
 @dataclass(frozen=True)

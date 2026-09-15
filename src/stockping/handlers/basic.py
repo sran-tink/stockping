@@ -90,6 +90,7 @@ def build_help_text(role: str) -> str:
             "/additem <code> <unit> <threshold> <name...> — create an item",
             "/setthreshold <item> <qty> — update an item's reorder threshold",
             "/adduser <telegram_id> <name> <role> — register a worker or PIC",
+            "/count <item> <actual_qty> — correct stock to match a physical count",
         ]
     return "\n".join(lines)
 

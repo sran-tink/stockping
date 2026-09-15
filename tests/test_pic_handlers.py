@@ -14,6 +14,7 @@ from stockping.alert_events import AlertEvent
 from stockping.handlers.pic import (
     build_additem_reply,
     build_adduser_reply,
+    build_count_reply,
     build_digest_message,
     build_low_stock_reply,
     build_setthreshold_reply,
@@ -21,6 +22,7 @@ from stockping.handlers.pic import (
     digest_window_for,
     parse_additem_args,
     parse_adduser_args,
+    parse_count_args,
     parse_setthreshold_args,
 )
 from stockping.items import Item
@@ -79,6 +81,18 @@ def test_parse_adduser_args_rejects_an_empty_name():
     assert parse_adduser_args(["123456789", "worker"]) is None
 
 
+# ── parse_count_args ──────────────────────────────────────────────────────
+
+
+def test_parse_count_args_requires_item_and_qty():
+    assert parse_count_args([]) is None
+    assert parse_count_args(["cutting_oil"]) is None
+
+
+def test_parse_count_args_returns_the_pair():
+    assert parse_count_args(["cutting_oil", "6"]) == ("cutting_oil", "6")
+
+
 # ── digest_window_for ─────────────────────────────────────────────────────
 
 
@@ -131,6 +145,24 @@ def test_build_stock_reply_with_no_history():
     assert reply == "cutting_oil: 8 litre (threshold 10)\nNo transactions yet."
 
 
+def test_build_stock_reply_shows_adjustment_direction():
+    entries = [
+        TransactionLogEntry(
+            created_at=datetime(2026, 9, 15, 3, 0, tzinfo=ZoneInfo("UTC")),
+            worker_name="Sam", type="adjustment_up", qty=Decimal("2"), note=None,
+        ),
+        TransactionLogEntry(
+            created_at=datetime(2026, 9, 15, 2, 0, tzinfo=ZoneInfo("UTC")),
+            worker_name="Sam", type="adjustment_down", qty=Decimal("1"), note=None,
+        ),
+    ]
+
+    reply = build_stock_reply(ITEM, entries, TZ)
+
+    assert "Sam adjustment_up +2" in reply
+    assert "Sam adjustment_down -1" in reply
+
+
 # ── build_digest_message ──────────────────────────────────────────────────
 
 
@@ -139,8 +171,22 @@ def test_build_digest_message_reports_zero_for_untouched_types():
 
     assert message.startswith("📊 Digest for 2026-09-15\n")
     assert "Uses: 0 (qty 0)" in message
+    assert "Adjustments (up): 0 (qty 0)" in message
+    assert "Adjustments (down): 0 (qty 0)" in message
     assert "📉 Low stock: none" in message
     assert "Unacknowledged" not in message
+
+
+def test_build_digest_message_includes_adjustment_totals_split_by_direction():
+    totals = [
+        TypeTotals(type="adjustment_up", count=2, qty_sum=Decimal("5")),
+        TypeTotals(type="adjustment_down", count=1, qty_sum=Decimal("3")),
+    ]
+
+    message = build_digest_message(date(2026, 9, 15), totals, [], [])
+
+    assert "Adjustments (up): 2 (qty 5)" in message
+    assert "Adjustments (down): 1 (qty 3)" in message
 
 
 def test_build_digest_message_includes_totals_low_stock_and_maxed_out_events():
@@ -181,3 +227,18 @@ def test_build_adduser_reply():
     worker = Worker(id=1, telegram_id=123456789, name="Ali", role="worker", is_active=True)
     reply = build_adduser_reply(worker)
     assert reply == "✅ Added Ali as worker (ID 123456789)."
+
+
+def test_build_count_reply_for_an_increase():
+    reply = build_count_reply(ITEM, Decimal("8"), Decimal("11"))
+    assert reply == "✅ Count recorded: cutting_oil was 8, now 11 litre (+3)."
+
+
+def test_build_count_reply_for_a_decrease():
+    reply = build_count_reply(ITEM, Decimal("8"), Decimal("5"))
+    assert reply == "✅ Count recorded: cutting_oil was 8, now 5 litre (-3)."
+
+
+def test_build_count_reply_when_the_count_matches():
+    reply = build_count_reply(ITEM, Decimal("8"), Decimal("8"))
+    assert reply == "✅ cutting_oil already matches: 8 litre. No change made."
