@@ -96,7 +96,7 @@ WHERE s.item_id = i.id AND s.alert_type = 'low_stock'
   AND NOT s.is_armed AND i.current_qty > i.reorder_threshold;
 
 -- 2. Claim the right to alert — atomic; a returned row means "you send it"
-UPDATE item_alert_state s SET is_armed = false, last_sent_at = now()
+UPDATE item_alert_state s SET is_armed = false, last_sent_at = clock_timestamp()
 FROM items i
 WHERE s.item_id = i.id AND s.alert_type = 'low_stock'
   AND i.is_active AND i.current_qty <= i.reorder_threshold
@@ -105,6 +105,8 @@ RETURNING s.item_id, s.last_sent_at, i.code, i.unit, i.current_qty, i.reorder_th
 ```
 
 The claim is a single atomic statement, so two ticks — or two processes — can never both send for the same episode. Insert the `alert_events` row in the same transaction as the claim, then send the DM and store `telegram_message_id`. A crash between commit and send loses that one alert; the 4-hour re-alert bounds the gap.
+
+**`clock_timestamp()`, not `now()`, for `last_sent_at`.** `now()` is fixed for the lifetime of the enclosing transaction (it's `transaction_timestamp()`), so two claims issued inside one transaction would get an identical `last_sent_at` and therefore an identical `low_stock:<item_id>:<last_sent_at>` idempotency key — the second claim's alert insert would silently collide with the first. `clock_timestamp()` always reflects real statement-execution time regardless of transaction boundaries. The 4-hour cooldown comparison above still uses `now()`, which is fine there — it only needs to be stable *within* one evaluator tick, not across ticks.
 
 ### pending_confirmations
 | Column | Type | Notes |

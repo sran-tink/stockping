@@ -77,9 +77,9 @@ Low-stock message format:
 ```
 📉 LOW STOCK — cutting_oil: 8 litre left (threshold 10)
 ```
-Damage/missing format includes the reporter and note. PIC acknowledges by **replying directly to the alert DM** (Telegram's native reply-to). The bot reads `message.reply_to_message.message_id`, matches it against `alert_events.telegram_message_id`, and sets `acknowledged_at` on that exact row. A plain reply that isn't a reply-to a tracked alert message is ignored.
+Damage/missing format includes the reporter and note. PIC acknowledges by **replying directly to the alert DM** (Telegram's native reply-to) — any reply text counts, the bot doesn't parse it. The bot reads `message.reply_to_message.message_id`, matches it against `alert_events.telegram_message_id`, and sets `acknowledged_at` on that exact row, replying `✅ Acknowledged.`. A plain reply that isn't a reply-to a tracked alert message is ignored (falls through to the `/use` Y/N confirm path instead — see §7).
 
-Escalation is checked on the same 60-second evaluator tick as low-stock — one scheduled job, not two.
+Escalation is checked on the same 60-second evaluator tick as low-stock — one scheduled job, not two. Each reminder resends the original alert text wrapped with a count, e.g. `🔁 Reminder (1/3) — ⚠️ DAMAGED — vernier_caliper x1, reported by Ali`, and only increments `escalation_count`/`last_notified_at` once the DM actually sends — a failed send (PIC hasn't `/start`ed) is retried the next tick instead of burning one of the 3 escalations on a DM that never arrived.
 
 ## 4a. Pending Confirmations (`/use` exceeding stock)
 
