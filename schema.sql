@@ -6,7 +6,7 @@
 
 BEGIN;
 
-DROP TABLE IF EXISTS pending_confirmations, item_alert_state, alert_events, transactions, items, workers CASCADE;
+DROP TABLE IF EXISTS pending_confirmations, digest_state, item_alert_state, alert_events, transactions, items, workers CASCADE;
 DROP FUNCTION IF EXISTS apply_stock_delta() CASCADE;
 DROP FUNCTION IF EXISTS guard_items_current_qty() CASCADE;
 
@@ -52,7 +52,7 @@ CREATE TABLE transactions (
     id         SERIAL PRIMARY KEY,
     item_id    INTEGER NOT NULL REFERENCES items (id),
     worker_id  INTEGER NOT NULL REFERENCES workers (id),
-    type       TEXT NOT NULL CHECK (type IN ('use', 'restock', 'adjustment', 'damage', 'missing', 'request')),
+    type       TEXT NOT NULL CHECK (type IN ('use', 'restock', 'adjustment_up', 'adjustment_down', 'damage', 'missing', 'request')),
     qty        NUMERIC(10, 2) NOT NULL CHECK (qty > 0),
     note       TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -103,6 +103,20 @@ CREATE TABLE pending_confirmations (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- ── digest_state ────────────────────────────────────────────────────────
+-- Single-row table tracking whether today's digest push has already gone
+-- out. /digest stays a PIC-pull command too; this only drives the
+-- once-daily push the evaluator does on top of it (KIV.md's now-settled
+-- "digest is pull-only" decision, option b) — riding the existing
+-- 60-second evaluator tick instead of a second scheduled job
+-- (architecture.md §3).
+CREATE TABLE digest_state (
+    id           SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    last_sent_on DATE
+);
+
+INSERT INTO digest_state (id) VALUES (1);
+
 -- ── Stock derivation ────────────────────────────────────────────────────
 -- current_qty is maintained by this trigger and never written by
 -- application code. It applies the new row's delta rather than
@@ -118,8 +132,8 @@ CREATE TABLE pending_confirmations (
 CREATE FUNCTION apply_stock_delta() RETURNS trigger AS $$
 BEGIN
     UPDATE items SET current_qty = current_qty + (CASE
-        WHEN NEW.type IN ('restock', 'adjustment') THEN NEW.qty
-        WHEN NEW.type IN ('use', 'damage', 'missing') THEN -NEW.qty
+        WHEN NEW.type IN ('restock', 'adjustment_up') THEN NEW.qty
+        WHEN NEW.type IN ('use', 'damage', 'missing', 'adjustment_down') THEN -NEW.qty
         ELSE 0
     END)
     WHERE items.id = NEW.item_id;

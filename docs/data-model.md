@@ -2,7 +2,7 @@
 
 ## 1. Schema Overview
 
-Six tables. The `transactions` ledger is the heart of the system; `current_qty` on `items` is a derived cache maintained by a database trigger.
+Seven tables. The `transactions` ledger is the heart of the system; `current_qty` on `items` is a derived cache maintained by a database trigger.
 
 ```
 workers ────┐
@@ -11,7 +11,7 @@ items ──────┘            │
                          └──▶ alert_events ──▶ item_alert_state
 ```
 
-`pending_confirmations` is scratch state for the `/use` Y/N flow and sits outside the ledger path above.
+`pending_confirmations` and `digest_state` are scratch/singleton state outside the ledger path above — the former for the `/use` Y/N flow, the latter for the evaluator's once-a-day digest push.
 
 ## 2. Tables
 
@@ -43,12 +43,12 @@ Both qty columns are `NOT NULL`: a NULL in either makes `current_qty <= reorder_
 | id | SERIAL PK | |
 | item_id | FK → items.id | |
 | worker_id | FK → workers.id | Who logged it |
-| type | TEXT | One of: `use`, `restock`, `adjustment`, `damage`, `missing`, `request` |
+| type | TEXT | One of: `use`, `restock`, `adjustment_up`, `adjustment_down`, `damage`, `missing`, `request` |
 | qty | NUMERIC(10,2) | **Always positive** — direction comes from `type` |
 | note | TEXT NULL | Optional free-text context |
 | created_at | TIMESTAMPTZ | Default now() |
 
-Rules: **no UPDATE, no DELETE, ever.** The application only INSERTs. Sign convention: `use`, `damage`, `missing` subtract from stock; `restock`, `adjustment` add; `request` has no stock effect. `adjustment` exists for physical-count corrections (positive or implied negative via re-count).
+Rules: **no UPDATE, no DELETE, ever.** The application only INSERTs. Sign convention: `use`, `damage`, `missing`, `adjustment_down` subtract from stock; `restock`, `adjustment_up` add; `request` has no stock effect. `adjustment_up`/`adjustment_down` exist for physical-count corrections — `/count <item> <actual_qty>` (bot-spec.md §3) computes the delta from `current_qty` and writes whichever direction applies, so `qty` stays always-positive instead of needing a signed adjustment (KIV.md's now-settled item on this).
 
 ### alert_events
 | Column | Type | Notes |
@@ -119,6 +119,14 @@ The claim is a single atomic statement, so two ticks — or two processes — ca
 
 Rule: written when a `/use` would take `current_qty` negative and the worker hasn't confirmed yet; deleted on confirm, decline, timeout, or superseded by a new pending action from the same sender. Scratch state, not ledger — never referenced by `transactions`.
 
+### digest_state
+| Column | Type | Notes |
+|---|---|---|
+| id | SMALLINT PK, `CHECK (id = 1)` | Single row, always id 1 |
+| last_sent_on | DATE NULL | The site-local date `/digest` was last auto-pushed on |
+
+`KIV.md`'s now-settled "`/digest` is pull-only" decision (option b): the evaluator also pushes `/digest`'s content once a day at 07:00 `SITE_TZ`, riding the existing 60-second tick instead of a second scheduled job (`architecture.md` §3). This row is the only state that push needs — if `last_sent_on` isn't today (site-local), and it's past 07:00, push and update it. A failed send (PIC hasn't `/start`ed) leaves the row untouched so the next tick retries instead of skipping the day.
+
 ## 3. Stock Derivation (source of truth: database trigger)
 
 `current_qty` is maintained by an AFTER INSERT trigger on `transactions` that applies the new row's delta. Applications never write it.
@@ -127,8 +135,8 @@ Rule: written when a `/use` would take `current_qty` negative and the worker has
 CREATE OR REPLACE FUNCTION apply_stock_delta() RETURNS trigger AS $$
 BEGIN
   UPDATE items SET current_qty = current_qty + (CASE
-    WHEN NEW.type IN ('restock', 'adjustment') THEN NEW.qty
-    WHEN NEW.type IN ('use', 'damage', 'missing') THEN -NEW.qty
+    WHEN NEW.type IN ('restock', 'adjustment_up') THEN NEW.qty
+    WHEN NEW.type IN ('use', 'damage', 'missing', 'adjustment_down') THEN -NEW.qty
     ELSE 0
   END)
   WHERE items.id = NEW.item_id;
@@ -145,7 +153,7 @@ FOR EACH ROW EXECUTE FUNCTION apply_stock_delta();
 Equivalent reference formula — the invariant tests assert against it by recomputing from the ledger:
 
 ```
-current_qty = SUM(+qty for restock/adjustment) - SUM(qty for use/damage/missing)
+current_qty = SUM(+qty for restock/adjustment_up) - SUM(qty for use/damage/missing/adjustment_down)
 ```
 
 Optional guard trigger (recommended): reject direct UPDATE/INSERT of `current_qty` on `items` except by `apply_stock_delta()`, so no code path can bypass the ledger.
@@ -166,7 +174,8 @@ CREATE INDEX idx_alert_events_message ON alert_events (telegram_message_id);
 |---|---|---|---|
 | cutting_oil | restock | 10 | +10 |
 | cutting_oil | use | 2 | −2 (→ 8, below threshold 10) |
-| cutting_oil | adjustment | 5 | +5 (physical count correction) |
+| cutting_oil | adjustment_up | 5 | +5 (physical count found more) |
+| cutting_oil | adjustment_down | 2 | −2 (physical count found less) |
 | cutting_oil | damage | 1 | −1 |
 | cutting_oil | request | 3 | 0 (no stock effect) |
 

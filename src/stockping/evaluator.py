@@ -12,7 +12,9 @@ command handlers.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection
 from telegram import Bot
@@ -22,15 +24,25 @@ from telegram.ext import ContextTypes
 from stockping.alert_events import (
     MAX_ESCALATIONS,
     get_events_due_for_escalation,
+    get_unacknowledged_after_max_escalations,
     insert_alert_event,
     record_escalation,
     set_alert_event_message_id,
 )
+from stockping.digest_state import get_last_digest_sent_on, set_last_digest_sent_on
 from stockping.handlers.common import format_qty
+from stockping.handlers.pic import build_digest_message, digest_window_for
 from stockping.item_alert_state import claim_low_stock_alerts, ensure_alert_state_rows, rearm_recovered_items
+from stockping.items import get_low_stock_items
+from stockping.transactions import get_totals_since
 from stockping.workers import Worker, get_active_pic
 
 logger = logging.getLogger(__name__)
+
+# KIV.md's now-settled "/digest is pull-only" decision (option b): also
+# push it once a day, riding this same tick — 07:00 site-local, since a PIC
+# starting their day wants it waiting, not something they remember to pull.
+DIGEST_PUSH_HOUR = 7
 
 
 # ── pure message builders ────────────────────────────────────────────────
@@ -113,16 +125,60 @@ async def run_escalation_check(conn: AsyncConnection, bot: Bot, pic: Worker | No
         logger.info("escalated alert_event_id=%s type=%s count=%s", event.id, event.type, new_count)
 
 
+async def run_daily_digest_push(
+    conn: AsyncConnection, bot: Bot, pic: Worker | None, site_tz: ZoneInfo, now: datetime | None = None
+) -> None:
+    """Push `/digest`'s content once a day, at/after DIGEST_PUSH_HOUR
+    site-local — KIV.md's now-settled digest-scheduling decision. Skips
+    (no state written) when there's no PIC or the DM fails, so it retries
+    the next tick instead of silently marking the day as done.
+
+    `now` defaults to the real clock; tests pass a fixed value instead of
+    depending on when they happen to run.
+    """
+    if pic is None:
+        logger.warning("no active PIC registered — skipping daily digest push")
+        return
+
+    now_local = (now or datetime.now(site_tz)).astimezone(site_tz)
+    if now_local.hour < DIGEST_PUSH_HOUR:
+        return
+
+    start, end, local_date = digest_window_for(site_tz, now_local)
+    last_sent_on = await get_last_digest_sent_on(conn)
+    if last_sent_on == local_date:
+        return
+
+    totals = await get_totals_since(conn, start, end)
+    low_items = await get_low_stock_items(conn)
+    maxed_events = await get_unacknowledged_after_max_escalations(conn)
+    message = build_digest_message(local_date, totals, low_items, maxed_events)
+
+    try:
+        await bot.send_message(chat_id=pic.telegram_id, text=message)
+    except TelegramError:
+        logger.warning("digest push DM failed pic_telegram_id=%s", pic.telegram_id, exc_info=True)
+        return
+    except Exception:
+        logger.exception("digest push failed")
+        return
+
+    await set_last_digest_sent_on(conn, local_date)
+    logger.info("daily digest pushed local_date=%s", local_date)
+
+
 # ── JobQueue entry point ─────────────────────────────────────────────────
 
 
 async def evaluator_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
     pool = context.bot_data["pool"]
+    config = context.bot_data["config"]
     bot = context.bot
     try:
         async with pool.connection() as conn:
             pic = await get_active_pic(conn)
             await run_low_stock_check(conn, bot, pic)
             await run_escalation_check(conn, bot, pic)
+            await run_daily_digest_push(conn, bot, pic, config.site_tz)
     except Exception:
         logger.exception("evaluator tick failed")

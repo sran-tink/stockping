@@ -5,6 +5,7 @@ from __future__ import annotations
 from stockping.alert_events import (
     acknowledge_alert_event,
     get_events_due_for_escalation,
+    get_unacknowledged_after_max_escalations,
     insert_alert_event,
     record_escalation,
     set_alert_event_message_id,
@@ -179,3 +180,48 @@ async def test_acknowledge_alert_event_returns_none_when_already_acknowledged(co
     second = await acknowledge_alert_event(conn, 888)
 
     assert second is None
+
+
+# ── get_unacknowledged_after_max_escalations ───────────────────────────────
+
+
+async def test_get_unacknowledged_after_max_escalations_finds_a_maxed_out_event(conn):
+    item_id = await _insert_item(conn)
+    event = await insert_alert_event(conn, item_id=item_id, type="damage", idempotency_key="damage:7", message="m")
+    await conn.execute("UPDATE alert_events SET escalation_count = 3 WHERE id = %s", (event.id,))
+
+    maxed = await get_unacknowledged_after_max_escalations(conn)
+
+    assert [e.id for e in maxed] == [event.id]
+
+
+async def test_get_unacknowledged_after_max_escalations_excludes_events_below_the_cap(conn):
+    item_id = await _insert_item(conn)
+    event = await insert_alert_event(conn, item_id=item_id, type="damage", idempotency_key="damage:8", message="m")
+    await conn.execute("UPDATE alert_events SET escalation_count = 2 WHERE id = %s", (event.id,))
+
+    maxed = await get_unacknowledged_after_max_escalations(conn)
+
+    assert event.id not in [e.id for e in maxed]
+
+
+async def test_get_unacknowledged_after_max_escalations_excludes_acknowledged_events(conn):
+    item_id = await _insert_item(conn)
+    event = await insert_alert_event(conn, item_id=item_id, type="missing", idempotency_key="missing:2", message="m")
+    await conn.execute(
+        "UPDATE alert_events SET escalation_count = 3, acknowledged_at = now() WHERE id = %s", (event.id,)
+    )
+
+    maxed = await get_unacknowledged_after_max_escalations(conn)
+
+    assert event.id not in [e.id for e in maxed]
+
+
+async def test_get_unacknowledged_after_max_escalations_excludes_requests(conn):
+    item_id = await _insert_item(conn)
+    event = await insert_alert_event(conn, item_id=item_id, type="request", idempotency_key="request:2", message="m")
+    await conn.execute("UPDATE alert_events SET escalation_count = 3 WHERE id = %s", (event.id,))
+
+    maxed = await get_unacknowledged_after_max_escalations(conn)
+
+    assert event.id not in [e.id for e in maxed]

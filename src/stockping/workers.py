@@ -40,6 +40,33 @@ async def get_active_pic(conn: AsyncConnection) -> Worker | None:
     return Worker(**row) if row is not None else None
 
 
+async def telegram_id_exists(conn: AsyncConnection, telegram_id: int) -> bool:
+    """Checked before /adduser inserts, regardless of is_active — telegram_id
+    stays unique across deactivated workers too (workers.telegram_id's
+    UNIQUE constraint)."""
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT 1 FROM workers WHERE telegram_id = %s", (telegram_id,))
+        return await cur.fetchone() is not None
+
+
+async def insert_worker(conn: AsyncConnection, *, telegram_id: int, name: str, role: str) -> Worker:
+    """/adduser (KIV.md's now-settled worker-onboarding item). Callers must
+    pre-check telegram_id_exists and, for role='pic', get_active_pic — see
+    handlers/pic.py — so this never has to translate a constraint
+    violation into a friendly reply."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            INSERT INTO workers (telegram_id, name, role)
+            VALUES (%s, %s, %s)
+            RETURNING id, telegram_id, name, role, is_active
+            """,
+            (telegram_id, name, role),
+        )
+        row = await cur.fetchone()
+    return Worker(**row)
+
+
 async def get_worker_by_telegram_id(conn: AsyncConnection, telegram_id: int) -> Worker | None:
     """Look up an active worker by their Telegram user id.
 

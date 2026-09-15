@@ -28,7 +28,7 @@ StockPing is an internal, Telegram-based inventory tracking tool for small manuf
 - FR-7: `/low` — list all items at or below reorder threshold
 - FR-8: `/stock <item>` — current stock and recent transaction history for an item
 - FR-9: `/digest` — daily summary (transactions, low stock, outstanding requests)
-- FR-10: `/additem` and `/setthreshold` — item and threshold management
+- FR-10: `/additem`, `/setthreshold`, `/adduser`, and `/count` — item, threshold, worker, and stock-count management
 
 ### System behavior
 - FR-11: All stock changes are recorded in an append-only ledger; current stock is derived from the ledger, never edited directly
@@ -61,7 +61,7 @@ StockPing is an internal, Telegram-based inventory tracking tool for small manuf
 
 - A worker can log usage in under 10 seconds from phone lock screen
 - PIC receives a low-stock alert within 2 minutes of the triggering transaction
-- Stock shown by the system matches a physical count (verified with the `adjustment` transaction type)
+- Stock shown by the system matches a physical count (verified via `/count` and the `adjustment_up`/`adjustment_down` transaction types)
 - 100% of damage/missing reports reach the PIC within 1 minute
 
 ## 7. Milestones
