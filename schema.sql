@@ -1,0 +1,155 @@
+-- StockPing database schema
+-- Applied with: psql -d stockping -f schema.sql
+-- Safe to re-run: drops everything first, then recreates it. No migration tool in
+-- v1 — this file is the single source of truth for the schema.
+-- See docs/data-model.md for the full rationale behind each table and trigger.
+
+BEGIN;
+
+DROP TABLE IF EXISTS pending_confirmations, item_alert_state, alert_events, transactions, items, workers CASCADE;
+DROP FUNCTION IF EXISTS apply_stock_delta() CASCADE;
+DROP FUNCTION IF EXISTS guard_items_current_qty() CASCADE;
+
+-- ── workers ─────────────────────────────────────────────────────────────
+-- Registration is manual in v1: a PIC/admin inserts a row directly (see
+-- docs/bot-spec.md §2). telegram_id is Telegram's numeric user ID, not a
+-- phone number — see KIV.md #3.
+CREATE TABLE workers (
+    id          SERIAL PRIMARY KEY,
+    telegram_id BIGINT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    role        TEXT NOT NULL CHECK (role IN ('worker', 'pic')),
+    is_active   BOOLEAN NOT NULL DEFAULT true,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ── items ───────────────────────────────────────────────────────────────
+-- current_qty is a derived cache — see the trigger below. Both quantity
+-- columns are NOT NULL: a NULL in either makes the low-stock comparison
+-- evaluate to NULL, and the item would silently never alert.
+CREATE TABLE items (
+    id                SERIAL PRIMARY KEY,
+    code              TEXT NOT NULL UNIQUE,
+    name              TEXT NOT NULL,
+    unit              TEXT NOT NULL,
+    current_qty       NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    reorder_threshold NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    is_active         BOOLEAN NOT NULL DEFAULT true,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ── transactions (append-only ledger) ──────────────────────────────────
+-- NEVER UPDATE or DELETE rows in this table. The application only INSERTs.
+-- qty is always positive; direction comes from type (see apply_stock_delta
+-- below). current_qty may go negative by design — there is deliberately no
+-- constraint here preventing it.
+CREATE TABLE transactions (
+    id         SERIAL PRIMARY KEY,
+    item_id    INTEGER NOT NULL REFERENCES items (id),
+    worker_id  INTEGER NOT NULL REFERENCES workers (id),
+    type       TEXT NOT NULL CHECK (type IN ('use', 'restock', 'adjustment', 'damage', 'missing', 'request')),
+    qty        NUMERIC(10, 2) NOT NULL CHECK (qty > 0),
+    note       TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ── alert_events ────────────────────────────────────────────────────────
+-- idempotency_key format depends on type — see docs/data-model.md §2.
+-- Reported events (damage/missing/request) key on the transaction id;
+-- low-stock keys on the alert claim. Never key on a date: two events for
+-- the same item on the same day would collide and the second would be
+-- silently dropped by the UNIQUE constraint.
+CREATE TABLE alert_events (
+    id                  SERIAL PRIMARY KEY,
+    item_id             INTEGER NOT NULL REFERENCES items (id),
+    type                TEXT NOT NULL CHECK (type IN ('low_stock', 'damage', 'missing', 'request')),
+    idempotency_key     TEXT NOT NULL UNIQUE,
+    message             TEXT NOT NULL,
+    acknowledged_at     TIMESTAMPTZ,
+    escalation_count    INTEGER NOT NULL DEFAULT 0,
+    last_notified_at    TIMESTAMPTZ,
+    telegram_message_id BIGINT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ── item_alert_state ────────────────────────────────────────────────────
+-- One row per (item, alert_type). Tracks the evaluator's arm/cooldown state:
+-- an item alerts once per low-stock episode (is_armed -> false on alert),
+-- re-arms once stock recovers above threshold, and re-alerts after 4 hours
+-- even while still armed-false. See docs/data-model.md §2 for the claim
+-- query the evaluator runs against this table each tick.
+CREATE TABLE item_alert_state (
+    item_id      INTEGER NOT NULL REFERENCES items (id),
+    alert_type   TEXT NOT NULL,
+    last_sent_at TIMESTAMPTZ,
+    is_armed     BOOLEAN NOT NULL DEFAULT true,
+    PRIMARY KEY (item_id, alert_type)
+);
+
+-- ── pending_confirmations ───────────────────────────────────────────────
+-- Scratch state for the /use Y/N confirm flow (docs/bot-spec.md §4a).
+-- Not part of the ledger — never referenced by transactions. One row per
+-- sender; rows older than ~2 minutes are treated as expired by the app.
+CREATE TABLE pending_confirmations (
+    telegram_id BIGINT PRIMARY KEY,
+    item_id     INTEGER NOT NULL REFERENCES items (id),
+    qty         NUMERIC(10, 2) NOT NULL CHECK (qty > 0),
+    note        TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ── Stock derivation ────────────────────────────────────────────────────
+-- current_qty is maintained by this trigger and never written by
+-- application code. It applies the new row's delta rather than
+-- re-summing the ledger: current_qty on the right-hand side refers to the
+-- target row, so Postgres re-reads it after taking the row lock, and
+-- concurrent inserts against the same item serialize correctly. A trigger
+-- that instead did `SELECT SUM(...) FROM transactions` would be unsafe
+-- under Postgres's default READ COMMITTED — a second concurrent insert's
+-- subquery cannot see the first transaction's uncommitted ledger row, so
+-- it would compute a total missing that write and overwrite current_qty
+-- with it. This is safe as a delta only because the ledger is
+-- append-only — see docs/data-model.md §3 for the full explanation.
+CREATE FUNCTION apply_stock_delta() RETURNS trigger AS $$
+BEGIN
+    UPDATE items SET current_qty = current_qty + (CASE
+        WHEN NEW.type IN ('restock', 'adjustment') THEN NEW.qty
+        WHEN NEW.type IN ('use', 'damage', 'missing') THEN -NEW.qty
+        ELSE 0
+    END)
+    WHERE items.id = NEW.item_id;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER on_transaction_insert
+    AFTER INSERT ON transactions
+    FOR EACH ROW EXECUTE FUNCTION apply_stock_delta();
+
+-- Guard: reject any direct UPDATE of current_qty that didn't come from
+-- apply_stock_delta(), so no application code path can bypass the ledger.
+-- pg_trigger_depth() is 1 when this fires directly off an application
+-- UPDATE, and 2+ when it fires as a side effect of apply_stock_delta()'s
+-- UPDATE (itself already running inside the transactions AFTER INSERT
+-- trigger).
+CREATE FUNCTION guard_items_current_qty() RETURNS trigger AS $$
+BEGIN
+    IF pg_trigger_depth() < 2 AND NEW.current_qty IS DISTINCT FROM OLD.current_qty THEN
+        RAISE EXCEPTION 'current_qty must not be written directly — insert into transactions instead';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER guard_current_qty_write
+    BEFORE UPDATE ON items
+    FOR EACH ROW EXECUTE FUNCTION guard_items_current_qty();
+
+-- ── Indexes ─────────────────────────────────────────────────────────────
+-- idx_alert_events_key is omitted deliberately: the inline UNIQUE on
+-- idempotency_key above already creates it.
+CREATE INDEX idx_transactions_item_created ON transactions (item_id, created_at DESC);
+CREATE INDEX idx_transactions_worker ON transactions (worker_id);
+CREATE INDEX idx_alert_events_message ON alert_events (telegram_message_id);
+
+COMMIT;

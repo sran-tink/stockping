@@ -1,0 +1,102 @@
+"""`/start`, `/help`, and the registration gate they sit behind.
+
+docs/bot-spec.md §7: "Unknown-senders check happens in a single
+TypeHandler/filter before command handlers — one gate, not per-command."
+`registration_gate` is that gate: it runs in handler group -1 (before any
+CommandHandler), looks the sender up once, stashes the result in
+`context.user_data["worker"]` for every handler downstream to reuse, and
+stops propagation for unregistered senders on anything except the public
+commands below.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from telegram import Update
+from telegram.constants import MessageEntityType
+from telegram.ext import ApplicationHandlerStop, ContextTypes
+
+from stockping.workers import Worker, get_worker_by_telegram_id
+
+logger = logging.getLogger(__name__)
+
+# Commands an unregistered sender may still reach. /start needs to run so it
+# can explain how to register; /help is harmless to show before that.
+PUBLIC_COMMANDS = {"start", "help"}
+
+NOT_REGISTERED_TEXT = (
+    "You're not registered. Ask your PIC to add you.\n"
+    "Your ID: {telegram_id}"
+)
+
+
+def _command_name(update: Update) -> str | None:
+    """The bare command word ('start', not '/start' or '/start@BotName'), or None."""
+    message = update.effective_message
+    if message is None or not message.text or not message.entities:
+        return None
+    first = message.entities[0]
+    if first.type != MessageEntityType.BOT_COMMAND or first.offset != 0:
+        return None
+    command_text = message.text[first.offset : first.offset + first.length]
+    return command_text[1:].split("@")[0].lower()
+
+
+async def registration_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    message = update.effective_message
+    if user is None or message is None:
+        return
+
+    pool = context.bot_data["pool"]
+    async with pool.connection() as conn:
+        worker = await get_worker_by_telegram_id(conn, user.id)
+    context.user_data["worker"] = worker
+
+    command = _command_name(update)
+    if command is None:
+        # Plain text — nothing in milestone 1 consumes it yet.
+        return
+
+    if worker is None and command not in PUBLIC_COMMANDS:
+        logger.info("gate rejected telegram_id=%s command=%s reason=unregistered", user.id, command)
+        await message.reply_text(NOT_REGISTERED_TEXT.format(telegram_id=user.id))
+        raise ApplicationHandlerStop
+
+
+def build_start_reply(worker: Worker | None, telegram_id: int) -> str:
+    if worker is None:
+        return NOT_REGISTERED_TEXT.format(telegram_id=telegram_id)
+    role_label = "PIC" if worker.role == "pic" else "worker"
+    return f"👋 Welcome back, {worker.name} ({role_label})."
+
+
+def build_help_text(role: str) -> str:
+    lines = [
+        "Available commands:",
+        "/start — check registration and greet you",
+        "/help — this message",
+    ]
+    if role == "pic":
+        lines.append("PIC commands (/low, /stock, /digest, ...) land in a later milestone.")
+    else:
+        lines.append("Logging commands (/use, /restock, ...) land in a later milestone.")
+    return "\n".join(lines)
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    worker: Worker | None = context.user_data.get("worker")
+    reply = build_start_reply(worker, user.id)
+    logger.info("start telegram_id=%s registered=%s", user.id, worker is not None)
+    await update.effective_message.reply_text(reply)
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    worker: Worker | None = context.user_data.get("worker")
+    role = worker.role if worker else "worker"
+    text = build_help_text(role)
+    logger.info("help telegram_id=%s role=%s", user.id, role)
+    await update.effective_message.reply_text(text)
