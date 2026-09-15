@@ -1,0 +1,142 @@
+"""Tests for stockping.transactions — see CLAUDE.md's Testing section.
+
+These exercise the real `apply_stock_delta` trigger against Postgres, not
+a mock of it — the point is to prove current_qty derivation actually
+works, per data-model.md §3.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from stockping.transactions import insert_transaction
+
+
+async def _insert_worker(conn, telegram_id=111, name="Ali", role="worker") -> int:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "INSERT INTO workers (telegram_id, name, role) VALUES (%s, %s, %s) RETURNING id",
+            (telegram_id, name, role),
+        )
+        row = await cur.fetchone()
+    return row["id"]
+
+
+async def _insert_item(conn, code="cutting_oil", unit="litre") -> int:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "INSERT INTO items (code, name, unit) VALUES (%s, %s, %s) RETURNING id",
+            (code, "Cutting Oil", unit),
+        )
+        row = await cur.fetchone()
+    return row["id"]
+
+
+async def test_restock_increases_current_qty(conn):
+    worker_id = await _insert_worker(conn)
+    item_id = await _insert_item(conn)
+
+    item = await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="restock", qty=Decimal("10"), note=None)
+
+    assert item.current_qty == Decimal("10.00")
+
+
+async def test_use_decreases_current_qty(conn):
+    worker_id = await _insert_worker(conn)
+    item_id = await _insert_item(conn)
+    await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="restock", qty=Decimal("10"), note=None)
+
+    item = await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="use", qty=Decimal("3"), note="line A")
+
+    assert item.current_qty == Decimal("7.00")
+
+
+async def test_use_can_take_stock_negative(conn):
+    """Hard constraint: negative current_qty is a signal, never a blocked operation."""
+    worker_id = await _insert_worker(conn)
+    item_id = await _insert_item(conn)
+
+    item = await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="use", qty=Decimal("5"), note=None)
+
+    assert item.current_qty == Decimal("-5.00")
+
+
+async def test_damage_decreases_current_qty(conn):
+    worker_id = await _insert_worker(conn)
+    item_id = await _insert_item(conn)
+    await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="restock", qty=Decimal("10"), note=None)
+
+    item = await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="damage", qty=Decimal("1"), note="dropped")
+
+    assert item.current_qty == Decimal("9.00")
+
+
+async def test_missing_decreases_current_qty(conn):
+    worker_id = await _insert_worker(conn)
+    item_id = await _insert_item(conn)
+    await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="restock", qty=Decimal("10"), note=None)
+
+    item = await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="missing", qty=Decimal("2"), note=None)
+
+    assert item.current_qty == Decimal("8.00")
+
+
+async def test_adjustment_increases_current_qty(conn):
+    worker_id = await _insert_worker(conn)
+    item_id = await _insert_item(conn)
+
+    item = await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="adjustment", qty=Decimal("5"), note="recount")
+
+    assert item.current_qty == Decimal("5.00")
+
+
+async def test_request_has_no_stock_effect(conn):
+    worker_id = await _insert_worker(conn)
+    item_id = await _insert_item(conn)
+    await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="restock", qty=Decimal("10"), note=None)
+
+    item = await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="request", qty=Decimal("3"), note=None)
+
+    assert item.current_qty == Decimal("10.00")
+
+
+async def test_ledger_row_is_recorded_with_type_qty_and_note(conn):
+    worker_id = await _insert_worker(conn)
+    item_id = await _insert_item(conn)
+
+    await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="restock", qty=Decimal("10"), note="initial stock")
+
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT type, qty, note, worker_id FROM transactions WHERE item_id = %s", (item_id,))
+        row = await cur.fetchone()
+
+    assert row["type"] == "restock"
+    assert row["qty"] == Decimal("10.00")
+    assert row["note"] == "initial stock"
+    assert row["worker_id"] == worker_id
+
+
+async def test_current_qty_matches_recomputation_from_the_ledger(conn):
+    """The reference formula from data-model.md §3, asserted directly."""
+    worker_id = await _insert_worker(conn)
+    item_id = await _insert_item(conn)
+    await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="restock", qty=Decimal("20"), note=None)
+    await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="use", qty=Decimal("5"), note=None)
+    await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="damage", qty=Decimal("2"), note=None)
+    item = await insert_transaction(conn, item_id=item_id, worker_id=worker_id, type="adjustment", qty=Decimal("3"), note=None)
+
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT COALESCE(SUM(CASE
+                WHEN type IN ('restock', 'adjustment') THEN qty
+                WHEN type IN ('use', 'damage', 'missing') THEN -qty
+                ELSE 0
+            END), 0) AS total
+            FROM transactions WHERE item_id = %s
+            """,
+            (item_id,),
+        )
+        row = await cur.fetchone()
+
+    assert item.current_qty == row["total"]

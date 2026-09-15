@@ -19,6 +19,7 @@ from pathlib import Path
 import psycopg
 import pytest
 import pytest_asyncio
+from dotenv import load_dotenv
 from psycopg.rows import dict_row
 
 # Async psycopg refuses to run on Windows' default ProactorEventLoop — it
@@ -26,6 +27,11 @@ from psycopg.rows import dict_row
 # event loop, so this runs at import time, not inside a fixture.
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+# Picks up TEST_DATABASE_URL (and friends) from .env, same as __main__.py —
+# without this, DB-backed tests always skip unless the shell has the var
+# exported manually.
+load_dotenv()
 
 SCHEMA_SQL = (Path(__file__).resolve().parent.parent / "schema.sql").read_text()
 
