@@ -126,6 +126,28 @@ async def record_escalation(conn: AsyncConnection, alert_event_id: int, telegram
     )
 
 
+async def get_unacknowledged_after_max_escalations(conn: AsyncConnection) -> list[AlertEvent]:
+    """Damage/missing reports that ran out escalations without ever being
+    acknowledged — bot-spec.md §4: "then logged as unacknowledged in
+    digest." `/digest` surfaces these since the evaluator has given up
+    resending them.
+    """
+    async with conn.cursor() as cur:
+        await cur.execute(
+            f"""
+            SELECT {_ALERT_EVENT_COLUMNS}
+            FROM alert_events
+            WHERE type IN ('damage', 'missing')
+              AND acknowledged_at IS NULL
+              AND escalation_count >= %s
+            ORDER BY id
+            """,
+            (MAX_ESCALATIONS,),
+        )
+        rows = await cur.fetchall()
+    return [AlertEvent(**row) for row in rows]
+
+
 async def acknowledge_alert_event(conn: AsyncConnection, telegram_message_id: int) -> AlertEvent | None:
     """Mark the alert whose DM has this message id as acknowledged.
 

@@ -53,6 +53,53 @@ class ItemMatch:
     suggestion: str | None = None
 
 
+async def get_low_stock_items(conn: AsyncConnection) -> list[Item]:
+    """Active items at or below their reorder threshold — bot-spec.md §3's
+    `/low`. Unlike the evaluator's claim query, this never mutates
+    anything: it's a plain read for a PIC to check any time."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            f"SELECT {_ITEM_COLUMNS} FROM items WHERE is_active AND current_qty <= reorder_threshold ORDER BY code"
+        )
+        rows = await cur.fetchall()
+    return [Item(**row) for row in rows]
+
+
+async def item_code_exists(conn: AsyncConnection, code: str) -> bool:
+    """Checked before /additem inserts, regardless of is_active — codes stay
+    unique across retired items too (items.code's UNIQUE constraint)."""
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT 1 FROM items WHERE code = %s", (code,))
+        return await cur.fetchone() is not None
+
+
+async def insert_item(conn: AsyncConnection, *, code: str, name: str, unit: str, reorder_threshold: Decimal) -> Item:
+    """/additem — bot-spec.md §3: created with 0 stock (the column default)."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            f"""
+            INSERT INTO items (code, name, unit, reorder_threshold)
+            VALUES (%s, %s, %s, %s)
+            RETURNING {_ITEM_COLUMNS}
+            """,
+            (code, name, unit, reorder_threshold),
+        )
+        row = await cur.fetchone()
+    return Item(**row)
+
+
+async def update_item_threshold(conn: AsyncConnection, item_id: int, reorder_threshold: Decimal) -> Item | None:
+    """/setthreshold. None if item_id doesn't exist (resolve_item should
+    already have ruled that out for every real caller)."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            f"UPDATE items SET reorder_threshold = %s WHERE id = %s RETURNING {_ITEM_COLUMNS}",
+            (reorder_threshold, item_id),
+        )
+        row = await cur.fetchone()
+    return Item(**row) if row is not None else None
+
+
 def _normalize(code: str) -> str:
     """Case/underscore/space-insensitive form used for the second match pass."""
     return code.strip().lower().replace(" ", "_")

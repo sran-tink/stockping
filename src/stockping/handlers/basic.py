@@ -77,11 +77,20 @@ def build_help_text(role: str) -> str:
         "Available commands:",
         "/start — check registration and greet you",
         "/help — this message",
+        "/use <item> <qty> [note] — log usage",
+        "/restock <item> <qty> [note] — log a restock",
+        "/request <item> <qty> [note] — request from the PIC",
+        "/report <damaged|missing> <item> <qty> [note] — report damage or a missing item",
     ]
     if role == "pic":
-        lines.append("PIC commands (/low, /stock, /digest, ...) land in a later milestone.")
-    else:
-        lines.append("Logging commands (/use, /restock, ...) land in a later milestone.")
+        lines += [
+            "/low — items at or below threshold",
+            "/stock <item> — current stock + recent history",
+            "/digest — today's totals and outstanding alerts",
+            "/additem <code> <unit> <threshold> <name...> — create an item",
+            "/setthreshold <item> <qty> — update an item's reorder threshold",
+            "/adduser <telegram_id> <name> <role> — register a worker or PIC",
+        ]
     return "\n".join(lines)
 
 

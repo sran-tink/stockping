@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
-from stockping.items import resolve_item
+from stockping.items import get_low_stock_items, insert_item, item_code_exists, resolve_item, update_item_threshold
 
 
-async def _insert_item(conn, code="cutting_oil", name="Cutting Oil", unit="litre", is_active=True) -> int:
+async def _insert_item(
+    conn,
+    code="cutting_oil",
+    name="Cutting Oil",
+    unit="litre",
+    is_active=True,
+    current_qty=Decimal("0"),
+    reorder_threshold=Decimal("0"),
+) -> int:
     async with conn.cursor() as cur:
         await cur.execute(
-            "INSERT INTO items (code, name, unit, is_active) VALUES (%s, %s, %s, %s) RETURNING id",
-            (code, name, unit, is_active),
+            """
+            INSERT INTO items (code, name, unit, is_active, current_qty, reorder_threshold)
+            VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
+            """,
+            (code, name, unit, is_active, current_qty, reorder_threshold),
         )
         row = await cur.fetchone()
     return row["id"]
@@ -80,3 +93,86 @@ async def test_direct_current_qty_write_is_rejected_by_guard_trigger(conn):
 
     with pytest.raises(Exception, match="current_qty must not be written directly"):
         await conn.execute("UPDATE items SET current_qty = 999 WHERE id = %s", (item_id,))
+
+
+# ── get_low_stock_items ───────────────────────────────────────────────────
+
+
+async def test_get_low_stock_items_returns_items_at_or_below_threshold(conn):
+    await _insert_item(conn, code="cutting_oil", current_qty=Decimal("8"), reorder_threshold=Decimal("10"))
+    await _insert_item(conn, code="safety_glove", current_qty=Decimal("45"), reorder_threshold=Decimal("10"))
+
+    items = await get_low_stock_items(conn)
+
+    assert [i.code for i in items] == ["cutting_oil"]
+
+
+async def test_get_low_stock_items_excludes_inactive_items(conn):
+    await _insert_item(conn, code="retired_item", current_qty=Decimal("1"), reorder_threshold=Decimal("10"), is_active=False)
+
+    items = await get_low_stock_items(conn)
+
+    assert items == []
+
+
+async def test_get_low_stock_items_returns_empty_when_nothing_is_low(conn):
+    await _insert_item(conn, code="safety_glove", current_qty=Decimal("45"), reorder_threshold=Decimal("10"))
+
+    items = await get_low_stock_items(conn)
+
+    assert items == []
+
+
+# ── item_code_exists ──────────────────────────────────────────────────────
+
+
+async def test_item_code_exists_true_for_an_existing_code(conn):
+    await _insert_item(conn, code="cutting_oil")
+
+    assert await item_code_exists(conn, "cutting_oil") is True
+
+
+async def test_item_code_exists_true_even_for_an_inactive_item(conn):
+    await _insert_item(conn, code="retired_item", is_active=False)
+
+    assert await item_code_exists(conn, "retired_item") is True
+
+
+async def test_item_code_exists_false_for_an_unknown_code(conn):
+    assert await item_code_exists(conn, "nonexistent") is False
+
+
+# ── insert_item ───────────────────────────────────────────────────────────
+
+
+async def test_insert_item_creates_a_zero_stock_item(conn):
+    item = await insert_item(conn, code="cutting_oil", name="Cutting Oil", unit="litre", reorder_threshold=Decimal("10"))
+
+    assert item.code == "cutting_oil"
+    assert item.current_qty == Decimal("0.00")
+    assert item.reorder_threshold == Decimal("10.00")
+    assert item.is_active is True
+
+
+async def test_insert_item_rejects_a_duplicate_code(conn):
+    await insert_item(conn, code="cutting_oil", name="A", unit="litre", reorder_threshold=Decimal("0"))
+
+    with pytest.raises(Exception, match="items_code_key|duplicate key"):
+        await insert_item(conn, code="cutting_oil", name="B", unit="litre", reorder_threshold=Decimal("0"))
+
+
+# ── update_item_threshold ─────────────────────────────────────────────────
+
+
+async def test_update_item_threshold_changes_the_threshold(conn):
+    item_id = await _insert_item(conn, reorder_threshold=Decimal("10"))
+
+    updated = await update_item_threshold(conn, item_id, Decimal("5"))
+
+    assert updated.reorder_threshold == Decimal("5.00")
+
+
+async def test_update_item_threshold_returns_none_for_an_unknown_item(conn):
+    updated = await update_item_threshold(conn, 999999, Decimal("5"))
+
+    assert updated is None

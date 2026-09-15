@@ -2,7 +2,7 @@
 
 ## 1. Schema Overview
 
-Six tables. The `transactions` ledger is the heart of the system; `current_qty` on `items` is a derived cache maintained by a database trigger.
+Seven tables. The `transactions` ledger is the heart of the system; `current_qty` on `items` is a derived cache maintained by a database trigger.
 
 ```
 workers ────┐
@@ -11,7 +11,7 @@ items ──────┘            │
                          └──▶ alert_events ──▶ item_alert_state
 ```
 
-`pending_confirmations` is scratch state for the `/use` Y/N flow and sits outside the ledger path above.
+`pending_confirmations` and `digest_state` are scratch/singleton state outside the ledger path above — the former for the `/use` Y/N flow, the latter for the evaluator's once-a-day digest push.
 
 ## 2. Tables
 
@@ -118,6 +118,14 @@ The claim is a single atomic statement, so two ticks — or two processes — ca
 | created_at | TIMESTAMPTZ | Default now() — rows older than ~2 min are treated as expired |
 
 Rule: written when a `/use` would take `current_qty` negative and the worker hasn't confirmed yet; deleted on confirm, decline, timeout, or superseded by a new pending action from the same sender. Scratch state, not ledger — never referenced by `transactions`.
+
+### digest_state
+| Column | Type | Notes |
+|---|---|---|
+| id | SMALLINT PK, `CHECK (id = 1)` | Single row, always id 1 |
+| last_sent_on | DATE NULL | The site-local date `/digest` was last auto-pushed on |
+
+`KIV.md`'s now-settled "`/digest` is pull-only" decision (option b): the evaluator also pushes `/digest`'s content once a day at 07:00 `SITE_TZ`, riding the existing 60-second tick instead of a second scheduled job (`architecture.md` §3). This row is the only state that push needs — if `last_sent_on` isn't today (site-local), and it's past 07:00, push and update it. A failed send (PIC hasn't `/start`ed) leaves the row untouched so the next tick retries instead of skipping the day.
 
 ## 3. Stock Derivation (source of truth: database trigger)
 

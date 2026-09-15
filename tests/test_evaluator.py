@@ -9,19 +9,25 @@ tests/test_reports_async_handlers.py.
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 from stockping.evaluator import (
     build_escalation_message,
     build_low_stock_message,
+    run_daily_digest_push,
     run_escalation_check,
     run_low_stock_check,
 )
 from stockping.alert_events import insert_alert_event
+from stockping.digest_state import get_last_digest_sent_on, set_last_digest_sent_on
 from stockping.transactions import insert_transaction
 from stockping.workers import Worker
+
+TZ = ZoneInfo("Asia/Kuala_Lumpur")
 
 PIC = Worker(id=1, telegram_id=999, name="Sam", role="pic", is_active=True)
 
@@ -201,3 +207,69 @@ async def test_run_escalation_check_does_nothing_without_an_active_pic(conn):
         await cur.execute("SELECT escalation_count FROM alert_events WHERE id = %s", (event.id,))
         row = await cur.fetchone()
     assert row["escalation_count"] == 0
+
+
+# ── run_daily_digest_push ────────────────────────────────────────────────
+
+
+MORNING = datetime(2026, 9, 15, 8, 0, tzinfo=TZ)
+BEFORE_PUSH_HOUR = datetime(2026, 9, 15, 6, 0, tzinfo=TZ)
+
+
+async def test_run_daily_digest_push_sends_and_records_the_date(conn):
+    bot = make_bot(message_id=321)
+
+    await run_daily_digest_push(conn, bot, PIC, TZ, now=MORNING)
+
+    bot.send_message.assert_awaited_once()
+    kwargs = bot.send_message.call_args.kwargs
+    assert kwargs["chat_id"] == PIC.telegram_id
+    assert kwargs["text"].startswith("📊 Digest for 2026-09-15")
+    assert await get_last_digest_sent_on(conn) == date(2026, 9, 15)
+
+
+async def test_run_daily_digest_push_does_nothing_before_the_push_hour(conn):
+    bot = make_bot()
+
+    await run_daily_digest_push(conn, bot, PIC, TZ, now=BEFORE_PUSH_HOUR)
+
+    bot.send_message.assert_not_awaited()
+    assert await get_last_digest_sent_on(conn) is None
+
+
+async def test_run_daily_digest_push_does_not_resend_the_same_day(conn):
+    await set_last_digest_sent_on(conn, date(2026, 9, 15))
+    bot = make_bot()
+
+    await run_daily_digest_push(conn, bot, PIC, TZ, now=MORNING)
+
+    bot.send_message.assert_not_awaited()
+
+
+async def test_run_daily_digest_push_sends_again_on_a_new_day(conn):
+    await set_last_digest_sent_on(conn, date(2026, 9, 14))
+    bot = make_bot()
+
+    await run_daily_digest_push(conn, bot, PIC, TZ, now=MORNING)
+
+    bot.send_message.assert_awaited_once()
+    assert await get_last_digest_sent_on(conn) == date(2026, 9, 15)
+
+
+async def test_run_daily_digest_push_does_nothing_without_an_active_pic(conn):
+    bot = make_bot()
+
+    await run_daily_digest_push(conn, bot, None, TZ, now=MORNING)
+
+    bot.send_message.assert_not_awaited()
+    assert await get_last_digest_sent_on(conn) is None
+
+
+async def test_run_daily_digest_push_retries_next_tick_if_the_dm_fails(conn):
+    from telegram.error import Forbidden
+
+    bot = SimpleNamespace(send_message=AsyncMock(side_effect=Forbidden("bot was blocked")))
+
+    await run_daily_digest_push(conn, bot, PIC, TZ, now=MORNING)
+
+    assert await get_last_digest_sent_on(conn) is None

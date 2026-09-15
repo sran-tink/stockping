@@ -6,7 +6,7 @@
 
 BEGIN;
 
-DROP TABLE IF EXISTS pending_confirmations, item_alert_state, alert_events, transactions, items, workers CASCADE;
+DROP TABLE IF EXISTS pending_confirmations, digest_state, item_alert_state, alert_events, transactions, items, workers CASCADE;
 DROP FUNCTION IF EXISTS apply_stock_delta() CASCADE;
 DROP FUNCTION IF EXISTS guard_items_current_qty() CASCADE;
 
@@ -102,6 +102,20 @@ CREATE TABLE pending_confirmations (
     note        TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- ── digest_state ────────────────────────────────────────────────────────
+-- Single-row table tracking whether today's digest push has already gone
+-- out. /digest stays a PIC-pull command too; this only drives the
+-- once-daily push the evaluator does on top of it (KIV.md's now-settled
+-- "digest is pull-only" decision, option b) — riding the existing
+-- 60-second evaluator tick instead of a second scheduled job
+-- (architecture.md §3).
+CREATE TABLE digest_state (
+    id           SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    last_sent_on DATE
+);
+
+INSERT INTO digest_state (id) VALUES (1);
 
 -- ── Stock derivation ────────────────────────────────────────────────────
 -- current_qty is maintained by this trigger and never written by

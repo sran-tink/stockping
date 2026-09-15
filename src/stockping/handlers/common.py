@@ -14,6 +14,7 @@ from stockping.items import Item
 
 QTY_NOT_POSITIVE_TEXT = "Qty must be greater than 0."
 DB_ERROR_TEXT = "⚠️ Couldn't record that — please try again in a moment."
+PIC_ONLY_TEXT = "This command is for the PIC only."
 
 
 def parse_item_qty_note(args: Sequence[str]) -> tuple[str, str, str | None] | None:
@@ -50,9 +51,12 @@ def build_qty_not_numeric_reply(command: str) -> str:
     return f"Qty must be a number: /{command} <item> <qty> [note]"
 
 
-def build_item_not_found_reply(query: str, suggestion: str | None, command: str, qty_text: str) -> str:
+def build_item_not_found_reply(query: str, suggestion: str | None, command: str, qty_text: str | None = None) -> str:
+    """qty_text is optional so commands with no qty argument (/stock) can
+    reuse this — the retry hint then omits the trailing qty."""
     if suggestion:
-        return f"❓ No item '{query}'. Did you mean {suggestion}? Reply /{command} {suggestion} {qty_text}"
+        retry_args = f"{suggestion} {qty_text}" if qty_text is not None else suggestion
+        return f"❓ No item '{query}'. Did you mean {suggestion}? Reply /{command} {retry_args}"
     return f"❓ No item '{query}'."
 
 
