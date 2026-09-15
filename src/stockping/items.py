@@ -65,6 +65,26 @@ async def get_low_stock_items(conn: AsyncConnection) -> list[Item]:
     return [Item(**row) for row in rows]
 
 
+async def list_items(conn: AsyncConnection, search: str | None = None) -> list[Item]:
+    """Active items, optionally filtered by a case-insensitive substring
+    match on code or name — bot-spec.md §2's `/list [search]` (FR-5).
+
+    Unlike resolve_item, this is a browse/search: it can return any number
+    of matches (including zero or many), not a single resolved item.
+    """
+    async with conn.cursor() as cur:
+        if search:
+            pattern = f"%{search}%"
+            await cur.execute(
+                f"SELECT {_ITEM_COLUMNS} FROM items WHERE is_active AND (code ILIKE %s OR name ILIKE %s) ORDER BY code",
+                (pattern, pattern),
+            )
+        else:
+            await cur.execute(f"SELECT {_ITEM_COLUMNS} FROM items WHERE is_active ORDER BY code")
+        rows = await cur.fetchall()
+    return [Item(**row) for row in rows]
+
+
 async def item_code_exists(conn: AsyncConnection, code: str) -> bool:
     """Checked before /additem inserts, regardless of is_active — codes stay
     unique across retired items too (items.code's UNIQUE constraint)."""

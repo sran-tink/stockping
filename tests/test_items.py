@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 
-from stockping.items import get_low_stock_items, insert_item, item_code_exists, resolve_item, update_item_threshold
+from stockping.items import get_low_stock_items, insert_item, item_code_exists, list_items, resolve_item, update_item_threshold
 
 
 async def _insert_item(
@@ -176,3 +176,49 @@ async def test_update_item_threshold_returns_none_for_an_unknown_item(conn):
     updated = await update_item_threshold(conn, 999999, Decimal("5"))
 
     assert updated is None
+
+
+# ── list_items ────────────────────────────────────────────────────────────
+
+
+async def test_list_items_with_no_search_returns_all_active_items_sorted_by_code(conn):
+    await _insert_item(conn, code="safety_glove")
+    await _insert_item(conn, code="cutting_oil")
+
+    items = await list_items(conn)
+
+    assert [i.code for i in items] == ["cutting_oil", "safety_glove"]
+
+
+async def test_list_items_excludes_inactive_items(conn):
+    await _insert_item(conn, code="cutting_oil")
+    await _insert_item(conn, code="retired_item", is_active=False)
+
+    items = await list_items(conn)
+
+    assert [i.code for i in items] == ["cutting_oil"]
+
+
+async def test_list_items_search_matches_code_case_insensitively(conn):
+    await _insert_item(conn, code="cutting_oil", name="Cutting Oil")
+    await _insert_item(conn, code="safety_glove", name="Safety Glove")
+
+    items = await list_items(conn, "CUTTING")
+
+    assert [i.code for i in items] == ["cutting_oil"]
+
+
+async def test_list_items_search_matches_name(conn):
+    await _insert_item(conn, code="cutting_oil", name="Cutting Oil 20W")
+
+    items = await list_items(conn, "20w")
+
+    assert [i.code for i in items] == ["cutting_oil"]
+
+
+async def test_list_items_search_with_no_matches_returns_empty(conn):
+    await _insert_item(conn, code="cutting_oil")
+
+    items = await list_items(conn, "zzz_no_match")
+
+    assert items == []

@@ -45,10 +45,15 @@ Type `damage` or `missing`. Immediate PIC DM + escalation (see §4). Stock effec
 
 ### `/list [search]`
 ```
+Worker:   /list
 Reply:    cutting_oil — 8 litre (LOW)
           safety_glove — 45 pcs
-          …(max 10 per message, buttons or "more" hints for longer lists)
+
+Worker:   /list oil
+Reply:    cutting_oil — 8 litre (LOW)
+          (or "❓ No items match 'oil'." if nothing matches; "No items yet." if the catalog is empty and there's no search term)
 ```
+`search` matches case-insensitively against both `code` and `name`; omitted, it lists every active item. `(LOW)` marks `current_qty <= reorder_threshold`, same condition as `/low`. Max 10 items per message — a longer result ends with a "…and N more" hint instead of a second message or pagination buttons.
 
 ## 3. PIC Commands
 
