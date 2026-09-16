@@ -29,9 +29,16 @@ CREATE TABLE workers (
 CREATE UNIQUE INDEX idx_workers_single_active_pic ON workers ((role)) WHERE role = 'pic' AND is_active;
 
 -- ── items ───────────────────────────────────────────────────────────────
--- current_qty is a derived cache — see the trigger below. Both quantity
--- columns are NOT NULL: a NULL in either makes the low-stock comparison
--- evaluate to NULL, and the item would silently never alert.
+-- current_qty is a derived cache — see the trigger below. It is NOT NULL:
+-- a NULL there would make the low-stock comparison evaluate to NULL, and
+-- the item would silently never alert.
+-- reorder_threshold is deliberately NULLable: NULL means "no low-stock
+-- alert for this item" (some items sit at 0 qty routinely and aren't
+-- restocked on a schedule, so a threshold check isn't meaningful for
+-- them) — set via /additem's or /setthreshold's "none" keyword. The same
+-- `current_qty <= reorder_threshold` comparison that drives alerting is
+-- NULL-safe in SQL and simply never matches for these items; Python code
+-- reading this column must guard for None explicitly instead.
 -- aliases: owner-managed search keywords (milestone 8, bot-spec.md §6a).
 -- Empty by default and never populated by application code — the PIC/owner
 -- adds them manually later via direct SQL once alias support is safe to
@@ -43,7 +50,7 @@ CREATE TABLE items (
     name              TEXT NOT NULL,
     unit              TEXT NOT NULL,
     current_qty       NUMERIC(10, 2) NOT NULL DEFAULT 0,
-    reorder_threshold NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    reorder_threshold NUMERIC(10, 2),
     is_active         BOOLEAN NOT NULL DEFAULT true,
     aliases           TEXT[] NOT NULL DEFAULT '{}',
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now()

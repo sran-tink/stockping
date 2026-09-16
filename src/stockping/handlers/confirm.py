@@ -109,7 +109,8 @@ def _build_resume_prompt(resume_action_type: str, item, resume_payload: dict) ->
     if resume_action_type == "report":
         return build_report_stage_prompt(item, Decimal(resume_payload["qty"]), resume_payload["type"])
     if resume_action_type == "setthreshold":
-        return build_setthreshold_stage_prompt(item, Decimal(resume_payload["threshold"]))
+        threshold_str = resume_payload["threshold"]
+        return build_setthreshold_stage_prompt(item, Decimal(threshold_str) if threshold_str is not None else None)
     if resume_action_type == "count":
         return build_count_stage_prompt(item, Decimal(resume_payload["actual_qty"]))
     return None

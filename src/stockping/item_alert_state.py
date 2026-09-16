@@ -23,6 +23,10 @@ class LowStockClaim:
     code: str
     unit: str
     current_qty: Decimal
+    # Never None here even though items.reorder_threshold is nullable: the
+    # claim query below only returns rows where `current_qty <=
+    # reorder_threshold` held true, and that comparison is NULL-safe (false)
+    # for a NULL threshold — a "no alert" item can never be claimed.
     reorder_threshold: Decimal
 
 

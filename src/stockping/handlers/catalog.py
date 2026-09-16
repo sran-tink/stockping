@@ -24,7 +24,8 @@ MAX_LIST_ITEMS = 10
 
 
 def _item_line(item: Item) -> str:
-    marker = " (LOW)" if item.current_qty <= item.reorder_threshold else ""
+    is_low = item.reorder_threshold is not None and item.current_qty <= item.reorder_threshold
+    marker = " (LOW)" if is_low else ""
     return f"{item.code} — {format_qty(item.current_qty)} {item.unit}{marker}"
 
 

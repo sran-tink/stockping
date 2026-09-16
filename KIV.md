@@ -7,7 +7,7 @@ Settled items are not listed here — they've been folded into `docs/` and `CLAU
 No open items currently.
 
 BUGS and features to consider:
-- the /menu feature should be added and there should be buttons to guide the worker to update the db in terms of /use /restock /report /request and /help
+- not all items need a threshold some items can be better without threshold
 
 - the user should be able to have a good recommendation of items or fuzzy match to be able to key in the items correctly 
 

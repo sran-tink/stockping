@@ -27,12 +27,12 @@ _FUZZY_CUTOFF = 0.6
 
 # Most candidates offered when the query is ambiguous between several
 # plausible codes — bot-spec.md §6's "multiple ... ask which" case.
-_CANDIDATE_LIMIT = 3
+_CANDIDATE_LIMIT = 5
 
 # Most candidates offered by the guided-flow item picker (milestone 8,
 # bot-spec.md §6a) — a natural-language search ("6mm end mill") can match
 # many items; the worker taps one instead of retyping a code.
-_SEARCH_LIMIT = 5
+_SEARCH_LIMIT = 10
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,13 @@ class Item:
     name: str
     unit: str
     current_qty: Decimal
-    reorder_threshold: Decimal
+    # None means "no low-stock alert for this item" (schema.sql: nullable,
+    # no default) — some items sit at 0 qty routinely and aren't restocked
+    # on a schedule, so they shouldn't page anyone. Every SQL comparison
+    # against this column (`current_qty <= reorder_threshold`) is already
+    # NULL-safe and simply never matches for these items; Python-side
+    # comparisons must guard for None explicitly instead.
+    reorder_threshold: Decimal | None
     is_active: bool
 
 
@@ -118,7 +124,7 @@ async def item_code_exists(conn: AsyncConnection, code: str) -> bool:
         return await cur.fetchone() is not None
 
 
-async def insert_item(conn: AsyncConnection, *, code: str, name: str, unit: str, reorder_threshold: Decimal) -> Item:
+async def insert_item(conn: AsyncConnection, *, code: str, name: str, unit: str, reorder_threshold: Decimal | None) -> Item:
     """/additem — bot-spec.md §3: created with 0 stock (the column default)."""
     async with conn.cursor() as cur:
         await cur.execute(
@@ -133,9 +139,10 @@ async def insert_item(conn: AsyncConnection, *, code: str, name: str, unit: str,
     return Item(**row)
 
 
-async def update_item_threshold(conn: AsyncConnection, item_id: int, reorder_threshold: Decimal) -> Item | None:
-    """/setthreshold. None if item_id doesn't exist (resolve_item should
-    already have ruled that out for every real caller)."""
+async def update_item_threshold(conn: AsyncConnection, item_id: int, reorder_threshold: Decimal | None) -> Item | None:
+    """/setthreshold. `reorder_threshold=None` turns off the low-stock alert
+    for this item. Returns None if item_id doesn't exist (resolve_item
+    should already have ruled that out for every real caller)."""
     async with conn.cursor() as cur:
         await cur.execute(
             f"UPDATE items SET reorder_threshold = %s WHERE id = %s RETURNING {_ITEM_COLUMNS}",

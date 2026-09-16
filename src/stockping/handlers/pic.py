@@ -56,11 +56,12 @@ from stockping.workers import Worker, get_active_pic, insert_worker, telegram_id
 logger = logging.getLogger(__name__)
 
 USAGE_STOCK = "Usage: /stock <item>"
-USAGE_ADDITEM = "Usage: /additem <code> <unit> <threshold> <name...>"
-USAGE_SETTHRESHOLD = "Usage: /setthreshold <item> <qty>"
+USAGE_ADDITEM = "Usage: /additem <code> <unit> <threshold|none> <name...>"
+USAGE_SETTHRESHOLD = "Usage: /setthreshold <item> <qty|none>"
 USAGE_ADDUSER = "Usage: /adduser <telegram_id> <name> <role>"
 USAGE_COUNT = "Usage: /count <item> <actual_qty>"
-THRESHOLD_NOT_VALID_TEXT = "Threshold must be a number ≥ 0."
+THRESHOLD_NOT_VALID_TEXT = "Threshold must be a number ≥ 0, or 'none' for no low-stock alert on this item."
+NO_THRESHOLD_LABEL = "no low-stock alert"
 COUNT_QTY_NOT_VALID_TEXT = "Count must be a number ≥ 0."
 ITEM_CODE_HAS_SPACES_TEXT = "Item code can't contain spaces."
 ADDITEM_CANCELLED_TEXT = "❌ Add item cancelled."
@@ -108,6 +109,32 @@ def parse_setthreshold_args(args) -> tuple[str, str] | None:
     return args[0], args[1]
 
 
+# Sentinel distinct from None: parse_threshold's None return means "no
+# low-stock alert" (a valid choice), so a separate marker is needed for
+# "not parseable at all" — reusing None for both would make them
+# indistinguishable to callers.
+_THRESHOLD_INVALID = object()
+_NO_THRESHOLD_KEYWORDS = {"none", "off", "-", "n/a", "na"}
+
+
+def parse_threshold(text: str):
+    """A reorder threshold (Decimal >= 0), `None` for "no low-stock alert
+    on this item" (any of `_NO_THRESHOLD_KEYWORDS`, case-insensitive — some
+    items sit at 0 qty routinely and aren't restocked on a schedule, so a
+    threshold check isn't meaningful for them), or `_THRESHOLD_INVALID` if
+    `text` is neither."""
+    if text.strip().lower() in _NO_THRESHOLD_KEYWORDS:
+        return None
+    value = parse_qty(text)
+    if value is None or value < 0:
+        return _THRESHOLD_INVALID
+    return value
+
+
+def format_threshold(threshold: Decimal | None) -> str:
+    return NO_THRESHOLD_LABEL if threshold is None else format_qty(threshold)
+
+
 def parse_count_args(args) -> tuple[str, str] | None:
     """`<item> <actual_qty>` — KIV.md's now-settled adjustment item: the PIC
     reports what they physically counted, not a difference, since asking
@@ -153,7 +180,8 @@ def build_low_stock_reply(items: list[Item]) -> str:
 
 
 def build_stock_reply(item: Item, entries: list[TransactionLogEntry], site_tz: ZoneInfo) -> str:
-    lines = [f"{item.code}: {format_qty(item.current_qty)} {item.unit} (threshold {format_qty(item.reorder_threshold)})"]
+    threshold_suffix = NO_THRESHOLD_LABEL if item.reorder_threshold is None else f"threshold {format_qty(item.reorder_threshold)}"
+    lines = [f"{item.code}: {format_qty(item.current_qty)} {item.unit} ({threshold_suffix})"]
     if not entries:
         lines.append("No transactions yet.")
         return "\n".join(lines)
@@ -190,19 +218,27 @@ def build_digest_message(
     return "\n".join(lines)
 
 
+def _threshold_phrase(threshold: Decimal | None) -> str:
+    return NO_THRESHOLD_LABEL if threshold is None else f"threshold {format_qty(threshold)}"
+
+
 def build_additem_reply(item: Item) -> str:
-    return f"✅ Added {item.code} — {item.name} ({item.unit}), threshold {format_qty(item.reorder_threshold)}."
+    return f"✅ Added {item.code} — {item.name} ({item.unit}), {_threshold_phrase(item.reorder_threshold)}."
 
 
-def build_additem_stage_prompt(code: str, unit: str, threshold: Decimal, name: str) -> str:
-    return f"Add {code} — {name} ({unit}), threshold {format_qty(threshold)}?"
+def build_additem_stage_prompt(code: str, unit: str, threshold: Decimal | None, name: str) -> str:
+    return f"Add {code} — {name} ({unit}), {_threshold_phrase(threshold)}?"
 
 
 def build_setthreshold_reply(item: Item) -> str:
+    if item.reorder_threshold is None:
+        return f"✅ {item.code}'s low-stock alert is now off."
     return f"✅ {item.code} threshold set to {format_qty(item.reorder_threshold)} {item.unit}."
 
 
-def build_setthreshold_stage_prompt(item: Item, threshold: Decimal) -> str:
+def build_setthreshold_stage_prompt(item: Item, threshold: Decimal | None) -> str:
+    if threshold is None:
+        return f"Turn off the low-stock alert for {item.code}?"
     return f"Set {item.code}'s threshold to {format_qty(threshold)} {item.unit}?"
 
 
@@ -326,8 +362,8 @@ async def additem_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await message.reply_text(ITEM_CODE_HAS_SPACES_TEXT)
         return
 
-    threshold = parse_qty(threshold_text)
-    if threshold is None or threshold < 0:
+    threshold = parse_threshold(threshold_text)
+    if threshold is _THRESHOLD_INVALID:
         await message.reply_text(THRESHOLD_NOT_VALID_TEXT)
         return
 
@@ -339,7 +375,7 @@ async def additem_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 return
 
             prompt = build_additem_stage_prompt(code, unit, threshold, name)
-            payload = {"code": code, "unit": unit, "threshold": str(threshold), "name": name}
+            payload = {"code": code, "unit": unit, "threshold": str(threshold) if threshold is not None else None, "name": name}
             await stage_and_send_confirm(
                 conn, message, telegram_id=worker.telegram_id, action_type="additem", payload=payload, prompt=prompt
             )
@@ -364,10 +400,11 @@ async def setthreshold_command(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     item_query, threshold_text = parsed
 
-    threshold = parse_qty(threshold_text)
-    if threshold is None or threshold < 0:
+    threshold = parse_threshold(threshold_text)
+    if threshold is _THRESHOLD_INVALID:
         await message.reply_text(THRESHOLD_NOT_VALID_TEXT)
         return
+    threshold_payload_str = str(threshold) if threshold is not None else None
 
     pool = context.bot_data["pool"]
     try:
@@ -378,7 +415,7 @@ async def setthreshold_command(update: Update, context: ContextTypes.DEFAULT_TYP
                     await stage_item_picker(
                         conn, message, telegram_id=worker.telegram_id,
                         candidates=match.candidates, resume_action_type="setthreshold",
-                        resume_payload={"threshold": str(threshold)},
+                        resume_payload={"threshold": threshold_payload_str},
                     )
                     return
                 await message.reply_text(
@@ -388,7 +425,7 @@ async def setthreshold_command(update: Update, context: ContextTypes.DEFAULT_TYP
             item = match.item
 
             prompt = build_setthreshold_stage_prompt(item, threshold)
-            payload = {"item_id": item.id, "item_code": item.code, "threshold": str(threshold)}
+            payload = {"item_id": item.id, "item_code": item.code, "threshold": threshold_payload_str}
             await stage_and_send_confirm(
                 conn, message, telegram_id=worker.telegram_id, action_type="setthreshold", payload=payload, prompt=prompt
             )
@@ -522,7 +559,7 @@ async def apply_additem(conn, *, bot, worker: Worker, payload: dict) -> str:
     confirmed in between (TOCTOU)."""
     code = payload["code"]
     unit = payload["unit"]
-    threshold = Decimal(payload["threshold"])
+    threshold = Decimal(payload["threshold"]) if payload["threshold"] is not None else None
     name = payload["name"]
 
     if await item_code_exists(conn, code):
@@ -535,7 +572,7 @@ async def apply_additem(conn, *, bot, worker: Worker, payload: dict) -> str:
 
 async def apply_setthreshold(conn, *, bot, worker: Worker, payload: dict) -> str:
     item_id = payload["item_id"]
-    threshold = Decimal(payload["threshold"])
+    threshold = Decimal(payload["threshold"]) if payload["threshold"] is not None else None
 
     item = await update_item_threshold(conn, item_id, threshold)
     if item is None:

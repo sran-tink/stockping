@@ -98,13 +98,13 @@ async def test_ambiguous_query_returns_multiple_candidates_instead_of_a_suggesti
 
 
 async def test_ambiguous_query_caps_candidates_at_the_limit(conn):
-    for code in ("cutting_oil", "cutting_wax", "cutting_gel", "cutting_paste"):
+    for code in ("cutting_oil", "cutting_wax", "cutting_gel", "cutting_paste", "cutting_foam", "cutting_syrup"):
         await _insert_item(conn, code)
 
     match = await resolve_item(conn, "cutting_")
 
     assert match.item is None
-    assert len(match.candidates) <= 3
+    assert len(match.candidates) <= 5
 
 
 async def test_inactive_item_is_never_matched(conn):
@@ -140,6 +140,18 @@ async def test_get_low_stock_items_returns_items_at_or_below_threshold(conn):
 
 async def test_get_low_stock_items_excludes_inactive_items(conn):
     await _insert_item(conn, code="retired_item", current_qty=Decimal("1"), reorder_threshold=Decimal("10"), is_active=False)
+
+    items = await get_low_stock_items(conn)
+
+    assert items == []
+
+
+async def test_get_low_stock_items_excludes_a_null_threshold_item_even_at_zero_qty(conn):
+    """items.reorder_threshold is nullable specifically to opt an item out
+    of low-stock alerting (e.g. items that routinely sit at 0 qty and
+    aren't restocked on a schedule) — the SQL comparison must stay
+    NULL-safe rather than treating NULL as "always low"."""
+    await _insert_item(conn, code="occasional_part", current_qty=Decimal("0"), reorder_threshold=None)
 
     items = await get_low_stock_items(conn)
 
@@ -185,6 +197,12 @@ async def test_insert_item_creates_a_zero_stock_item(conn):
     assert item.is_active is True
 
 
+async def test_insert_item_accepts_a_null_threshold_for_no_low_stock_alert(conn):
+    item = await insert_item(conn, code="hammer", name="Hammer", unit="pcs", reorder_threshold=None)
+
+    assert item.reorder_threshold is None
+
+
 async def test_insert_item_rejects_a_duplicate_code(conn):
     await insert_item(conn, code="cutting_oil", name="A", unit="litre", reorder_threshold=Decimal("0"))
 
@@ -207,6 +225,14 @@ async def test_update_item_threshold_returns_none_for_an_unknown_item(conn):
     updated = await update_item_threshold(conn, 999999, Decimal("5"))
 
     assert updated is None
+
+
+async def test_update_item_threshold_can_clear_the_threshold(conn):
+    item_id = await _insert_item(conn, reorder_threshold=Decimal("10"))
+
+    updated = await update_item_threshold(conn, item_id, None)
+
+    assert updated.reorder_threshold is None
 
 
 # ── list_items ────────────────────────────────────────────────────────────
@@ -328,13 +354,13 @@ async def test_search_items_never_auto_selects_multiple_plausible_matches(conn):
     assert {i.code for i in results} == {"em6-ball", "em6-rough", "em6-carbide"}
 
 
-async def test_search_items_caps_results_at_five(conn):
-    for i in range(7):
+async def test_search_items_caps_results_at_ten(conn):
+    for i in range(13):
         await _insert_item(conn, code=f"bolt_{i}", name=f"Bolt Type {i}")
 
     results = await search_items(conn, "bolt")
 
-    assert len(results) == 5
+    assert len(results) == 10
 
 
 async def test_search_items_excludes_inactive_items(conn):

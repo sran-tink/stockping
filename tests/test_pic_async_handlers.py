@@ -254,6 +254,23 @@ async def test_additem_command_stages_a_confirmation(monkeypatch):
     assert "Add cutting_oil" in reply_text_of(message)
 
 
+async def test_additem_command_accepts_none_for_no_low_stock_alert(monkeypatch):
+    monkeypatch.setattr(pic, "item_code_exists", AsyncMock(return_value=False))
+    upsert, _ = patch_staging(monkeypatch)
+    message = make_message()
+    update = make_update(message)
+    context = make_context(PIC, args=["hammer", "pcs", "none", "Hammer"])
+
+    await pic.additem_command(update, context)
+
+    upsert.assert_awaited_once_with(
+        None, telegram_id=PIC.telegram_id, action_type="additem",
+        payload={"code": "hammer", "unit": "pcs", "threshold": None, "name": "Hammer"},
+        prompt=pic.build_additem_stage_prompt("hammer", "pcs", None, "Hammer"),
+    )
+    assert "no low-stock alert" in reply_text_of(message)
+
+
 # ── /setthreshold (stage only) ────────────────────────────────────────
 
 
@@ -286,6 +303,23 @@ async def test_setthreshold_command_item_not_found(monkeypatch):
     await pic.setthreshold_command(update, context)
 
     assert "No item" in reply_text_of(message)
+
+
+async def test_setthreshold_command_accepts_none_to_disable_the_alert(monkeypatch):
+    monkeypatch.setattr(pic, "resolve_item", AsyncMock(return_value=ItemMatch(item=ITEM)))
+    upsert, _ = patch_staging(monkeypatch)
+    message = make_message()
+    update = make_update(message)
+    context = make_context(PIC, args=["cutting_oil", "none"])
+
+    await pic.setthreshold_command(update, context)
+
+    upsert.assert_awaited_once_with(
+        None, telegram_id=PIC.telegram_id, action_type="setthreshold",
+        payload={"item_id": ITEM.id, "item_code": ITEM.code, "threshold": None},
+        prompt=pic.build_setthreshold_stage_prompt(ITEM, None),
+    )
+    assert "Turn off the low-stock alert" in reply_text_of(message)
 
 
 async def test_setthreshold_command_stages_a_confirmation(monkeypatch):
@@ -493,6 +527,20 @@ async def test_apply_additem_rechecks_duplicate_code_toctou(monkeypatch):
     insert.assert_not_awaited()
 
 
+async def test_apply_additem_with_none_threshold_creates_an_item_with_no_alert(monkeypatch):
+    no_threshold_item = Item(**{**ITEM.__dict__, "reorder_threshold": None})
+    monkeypatch.setattr(pic, "item_code_exists", AsyncMock(return_value=False))
+    insert = AsyncMock(return_value=no_threshold_item)
+    monkeypatch.setattr(pic, "insert_item", insert)
+
+    reply = await pic.apply_additem(
+        None, bot=None, worker=PIC, payload={"code": "hammer", "unit": "pcs", "threshold": None, "name": "Hammer"}
+    )
+
+    insert.assert_awaited_once_with(None, code="hammer", name="Hammer", unit="pcs", reorder_threshold=None)
+    assert "no low-stock alert" in reply
+
+
 async def test_apply_setthreshold_updates_the_threshold(monkeypatch):
     updated = Item(**{**ITEM.__dict__, "reorder_threshold": Decimal("5")})
     update_fn = AsyncMock(return_value=updated)
@@ -502,6 +550,17 @@ async def test_apply_setthreshold_updates_the_threshold(monkeypatch):
 
     update_fn.assert_awaited_once_with(None, ITEM.id, Decimal("5"))
     assert "threshold set to 5" in reply
+
+
+async def test_apply_setthreshold_with_none_disables_the_alert(monkeypatch):
+    updated = Item(**{**ITEM.__dict__, "reorder_threshold": None})
+    update_fn = AsyncMock(return_value=updated)
+    monkeypatch.setattr(pic, "update_item_threshold", update_fn)
+
+    reply = await pic.apply_setthreshold(None, bot=None, worker=PIC, payload={"item_id": ITEM.id, "threshold": None})
+
+    update_fn.assert_awaited_once_with(None, ITEM.id, None)
+    assert "low-stock alert is now off" in reply
 
 
 async def test_apply_setthreshold_item_gone_replies_gracefully(monkeypatch):

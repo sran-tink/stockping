@@ -25,6 +25,19 @@ def test_build_list_reply_marks_low_stock_items():
     assert reply == "cutting_oil — 8 litre (LOW)\nsafety_glove — 45 pcs"
 
 
+def test_build_list_reply_never_marks_a_no_threshold_item_as_low():
+    """reorder_threshold=None means "no low-stock alert" — even at 0 qty,
+    /list must not crash comparing against None or mark it (LOW)."""
+    no_threshold_item = Item(
+        id=3, code="occasional_part", name="Occasional Part", unit="pcs",
+        current_qty=Decimal("0"), reorder_threshold=None, is_active=True,
+    )
+
+    reply = build_list_reply([no_threshold_item], None)
+
+    assert reply == "occasional_part — 0 pcs"
+
+
 def test_build_list_reply_with_no_matches_and_a_search_term():
     reply = build_list_reply([], "zzz")
     assert reply == "❓ No items match 'zzz'."

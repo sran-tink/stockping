@@ -64,8 +64,8 @@ Every command below rejects a non-PIC sender with the "PIC-only command" reply i
 | `/low` | All items with `current_qty <= reorder_threshold`, with qty and threshold |
 | `/stock <item>` | Current stock + last 5 transactions (who, what, when) |
 | `/digest` | Today's totals: uses, restocks, requests, damage/missing, low-stock list, plus any damage/missing report that ran out its 3 escalations without being acknowledged (§4). Also pushed once a day at 07:00 `SITE_TZ` by the evaluator — see below |
-| `/additem <code> <unit> <threshold> <name...>` | Create item with 0 stock. Display name comes last because it contains spaces ("Cutting Oil 20W") — with it in the middle, positional parsing can't tell where the name ends and the unit begins |
-| `/setthreshold <item> <qty>` | Update reorder threshold |
+| `/additem <code> <unit> <threshold\|none> <name...>` | Create item with 0 stock. Display name comes last because it contains spaces ("Cutting Oil 20W") — with it in the middle, positional parsing can't tell where the name ends and the unit begins. `threshold` accepts `none` (or `off`/`-`/`n/a`) for items that routinely sit at 0 qty and shouldn't trigger a low-stock alert at all |
+| `/setthreshold <item> <qty\|none>` | Update reorder threshold, or clear it with `none` to turn off this item's low-stock alert |
 | `/adduser <telegram_id> <name...> <role>` | Register a worker or PIC without touching SQL (`KIV.md`'s now-settled onboarding item). `role` is last (`worker`/`pic`) since `name` is the only field that can contain spaces — the reverse of `/additem`'s ordering, same reasoning. Rejects a second active PIC (the same `idx_workers_single_active_pic` constraint from §4) and a `telegram_id` that's already registered, active or not |
 | `/count <item> <actual_qty>` | Correct stock to match a physical count (`KIV.md`'s now-settled adjustment item). The PIC reports what they counted, not a delta — asking for a difference is more error-prone. The bot computes `actual_qty - current_qty` and ledgers it as `adjustment_up` or `adjustment_down`, whichever applies, so `qty` stays always-positive (`data-model.md` §2). No ledger row if the count already matches |
 
@@ -157,11 +157,11 @@ Whichever path is used, the claim is atomic (an `DELETE ... RETURNING`, not a lo
 
 ## 6. Item Matching
 
-Exact code match first. If no exact match: case-insensitive and underscore/space-insensitive match. If still nothing: simple similarity (edit distance or difflib) over active item codes, up to 3 plausible candidates.
+Exact code match first. If no exact match: case-insensitive and underscore/space-insensitive match. If still nothing: simple similarity (edit distance or difflib) over active item codes, up to 5 plausible candidates.
 
 - **Zero candidates:** "❓ No item '\<query\>'."
 - **One candidate:** the existing text "did you mean \<code\>? Reply /use \<code\> 2" hint — a single guess is just as fast to retype as to tap, so this stays a text reply even for a command that would otherwise stage a confirmation.
-- **Two or three candidates:** a DB-affecting command stages an inline-button picker instead ("Did you mean:" + one button per candidate) — the worker taps a candidate rather than retyping the whole command. Tapping resolves the item and moves straight into the normal Yes/No confirm step for the original command, editing the same message in place; it does not require a second round trip through typing. A read-only command (`/stock`) keeps using the single-suggestion text reply regardless, since it never stages anything.
+- **Two to five candidates:** a DB-affecting command stages an inline-button picker instead ("Did you mean:" + one button per candidate) — the worker taps a candidate rather than retyping the whole command. Tapping resolves the item and moves straight into the normal Yes/No confirm step for the original command, editing the same message in place; it does not require a second round trip through typing. A read-only command (`/stock`) keeps using the single-suggestion text reply regardless, since it never stages anything.
 
 This applies to every command that takes an item.
 
@@ -175,7 +175,7 @@ This applies to every command that takes an item.
 
 ```
 search (type a name/size/code, or Cancel)
-  -> pick (up to 5 item buttons, or Search Again/Cancel on no results)
+  -> pick (up to 10 item buttons, or Search Again/Cancel on no results)
   -> qty (buttons 1/2/3/Other quantity, or Cancel)
   -> note (type free text, or Skip/Cancel)
   -> hands off into the existing §4a Yes/No confirm — no separate write path
@@ -195,7 +195,7 @@ Guided `/restock` and `/stock` are PIC/admin-only (matching `/stock`'s existing 
 6. Multi-word token match across name words, regardless of order (`"6mm end mill"` matches `"Carbide End Mill 6mm 4 Flute"`)
 7. Fuzzy suggestion-only fallback (difflib) only if nothing above matched at all
 
-Always returns 0–5 candidates as buttons; never auto-selects, even for a single result — the worker always taps to confirm which item they mean.
+Always returns 0–10 candidates as buttons; never auto-selects, even for a single result — the worker always taps to confirm which item they mean.
 
 `aliases` is owner-managed: the schema column exists (`items.aliases TEXT[] NOT NULL DEFAULT '{}'`) and `search_items` matches against it when non-empty, but no aliases are populated by application code. The PIC/owner adds them later via direct SQL (`UPDATE items SET aliases = ARRAY['coolant','cutting fluid'] WHERE code = '...'`) once they decide it's worth doing for specific items — there is no in-bot alias-management UI.
 

@@ -24,6 +24,7 @@ from stockping.handlers.pic import (
     parse_adduser_args,
     parse_count_args,
     parse_setthreshold_args,
+    parse_threshold,
 )
 from stockping.items import Item
 from stockping.transactions import TransactionLogEntry, TypeTotals
@@ -61,6 +62,29 @@ def test_parse_setthreshold_args_requires_item_and_qty():
 
 def test_parse_setthreshold_args_returns_the_pair():
     assert parse_setthreshold_args(["cutting_oil", "5"]) == ("cutting_oil", "5")
+
+
+# ── parse_threshold ────────────────────────────────────────────────────────
+
+
+def test_parse_threshold_accepts_a_non_negative_number():
+    assert parse_threshold("10") == Decimal("10")
+    assert parse_threshold("0") == Decimal("0")
+
+
+def test_parse_threshold_recognizes_no_threshold_keywords_case_insensitively():
+    for keyword in ("none", "None", "NONE", "off", "-", "n/a", "na"):
+        assert parse_threshold(keyword) is None
+
+
+def test_parse_threshold_rejects_a_negative_number():
+    from stockping.handlers.pic import _THRESHOLD_INVALID
+    assert parse_threshold("-1") is _THRESHOLD_INVALID
+
+
+def test_parse_threshold_rejects_garbage_text():
+    from stockping.handlers.pic import _THRESHOLD_INVALID
+    assert parse_threshold("abc") is _THRESHOLD_INVALID
 
 
 # ── parse_adduser_args ────────────────────────────────────────────────────
@@ -145,6 +169,14 @@ def test_build_stock_reply_with_no_history():
     assert reply == "cutting_oil: 8 litre (threshold 10)\nNo transactions yet."
 
 
+def test_build_stock_reply_with_no_threshold_shows_no_alert_label():
+    no_threshold_item = Item(**{**ITEM.__dict__, "reorder_threshold": None})
+
+    reply = build_stock_reply(no_threshold_item, [], TZ)
+
+    assert reply == "cutting_oil: 8 litre (no low-stock alert)\nNo transactions yet."
+
+
 def test_build_stock_reply_shows_adjustment_direction():
     entries = [
         TransactionLogEntry(
@@ -218,9 +250,21 @@ def test_build_additem_reply():
     assert reply == "✅ Added cutting_oil — Cutting Oil (litre), threshold 10."
 
 
+def test_build_additem_reply_with_no_threshold():
+    no_threshold_item = Item(**{**ITEM.__dict__, "reorder_threshold": None})
+    reply = build_additem_reply(no_threshold_item)
+    assert reply == "✅ Added cutting_oil — Cutting Oil (litre), no low-stock alert."
+
+
 def test_build_setthreshold_reply():
     reply = build_setthreshold_reply(ITEM)
     assert reply == "✅ cutting_oil threshold set to 10 litre."
+
+
+def test_build_setthreshold_reply_with_no_threshold():
+    no_threshold_item = Item(**{**ITEM.__dict__, "reorder_threshold": None})
+    reply = build_setthreshold_reply(no_threshold_item)
+    assert reply == "✅ cutting_oil's low-stock alert is now off."
 
 
 def test_build_adduser_reply():

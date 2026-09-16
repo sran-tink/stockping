@@ -75,6 +75,7 @@ Telegram (workers + PIC) ──▶ Python process
 - Tables: workers, items, transactions (append-only), alert_events, item_alert_state, pending_actions, digest_state.
 - DB access: one `psycopg_pool.AsyncConnectionPool` opened at startup and shared by bot handlers and the evaluator. Every query goes through `async with pool.connection() as conn:` — never sync psycopg, never `asyncio.to_thread()` wrapping it. One pool, one style, everywhere in the codebase.
 - Open design questions that aren't settled yet live in `KIV.md` — check it before building anything it touches.
+- `items.reorder_threshold` is nullable: `NULL` means "no low-stock alert for this item" (`/additem`/`/setthreshold`'s `none` keyword), for items that routinely sit at 0 qty and aren't restocked on a schedule. Every SQL comparison against it is NULL-safe already; Python code reading `Item.reorder_threshold` must guard for `None` unless an upstream SQL filter already guarantees it's set (see `docs/data-model.md`'s `items` section).
 
 ## Gotchas
 
