@@ -6,7 +6,15 @@ from decimal import Decimal
 
 import pytest
 
-from stockping.items import get_low_stock_items, insert_item, item_code_exists, list_items, resolve_item, update_item_threshold
+from stockping.items import (
+    get_low_stock_items,
+    insert_item,
+    item_code_exists,
+    list_items,
+    resolve_item,
+    search_items,
+    update_item_threshold,
+)
 
 
 async def _insert_item(
@@ -17,14 +25,15 @@ async def _insert_item(
     is_active=True,
     current_qty=Decimal("0"),
     reorder_threshold=Decimal("0"),
+    aliases=None,
 ) -> int:
     async with conn.cursor() as cur:
         await cur.execute(
             """
-            INSERT INTO items (code, name, unit, is_active, current_qty, reorder_threshold)
-            VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
+            INSERT INTO items (code, name, unit, is_active, current_qty, reorder_threshold, aliases)
+            VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
             """,
-            (code, name, unit, is_active, current_qty, reorder_threshold),
+            (code, name, unit, is_active, current_qty, reorder_threshold, aliases or []),
         )
         row = await cur.fetchone()
     return row["id"]
@@ -244,3 +253,101 @@ async def test_list_items_search_with_no_matches_returns_empty(conn):
     items = await list_items(conn, "zzz_no_match")
 
     assert items == []
+
+
+# ── search_items (milestone 8's guided-flow item search) ─────────────────
+
+
+async def test_search_items_exact_code_match_is_returned(conn):
+    await _insert_item(conn, code="cutting_oil", name="Cutting Oil")
+
+    results = await search_items(conn, "cutting_oil")
+
+    assert [i.code for i in results] == ["cutting_oil"]
+
+
+async def test_search_items_partial_code_match(conn):
+    await _insert_item(conn, code="CUT-EM-006-4F", name="Carbide End Mill 6mm 4 Flute")
+
+    results = await search_items(conn, "cut-em-006")
+
+    assert [i.code for i in results] == ["CUT-EM-006-4F"]
+
+
+async def test_search_items_name_match(conn):
+    await _insert_item(conn, code="coolant_a", name="Coolant Fluid")
+
+    results = await search_items(conn, "coolant")
+
+    assert [i.code for i in results] == ["coolant_a"]
+
+
+async def test_search_items_multi_word_token_match_regardless_of_order(conn):
+    await _insert_item(conn, code="CUT-EM-006-4F", name="Carbide End Mill 6mm 4 Flute")
+    await _insert_item(conn, code="unrelated", name="Safety Glove")
+
+    results = await search_items(conn, "6mm end mill")
+
+    assert [i.code for i in results] == ["CUT-EM-006-4F"]
+
+
+async def test_search_items_matches_alias_when_present(conn):
+    await _insert_item(conn, code="EDM-WIRE-025", name="EDM Wire 0.25mm", aliases=["edm wire", "wire spool"])
+
+    results = await search_items(conn, "wire spool")
+
+    assert [i.code for i in results] == ["EDM-WIRE-025"]
+
+
+async def test_search_items_without_aliases_still_works(conn):
+    """Items with no aliases (the default for every existing row) must
+    keep matching on code/name exactly as before — aliases are additive."""
+    await _insert_item(conn, code="cutting_oil", name="Cutting Oil")
+
+    results = await search_items(conn, "cutting_oil")
+
+    assert [i.code for i in results] == ["cutting_oil"]
+
+
+async def test_search_items_fuzzy_fallback_for_a_typo(conn):
+    await _insert_item(conn, code="coolant_a", name="Coolant")
+
+    results = await search_items(conn, "coolent")
+
+    assert [i.code for i in results] == ["coolant_a"]
+
+
+async def test_search_items_never_auto_selects_multiple_plausible_matches(conn):
+    await _insert_item(conn, code="em6-ball", name="Ball Nose End Mill 6mm")
+    await _insert_item(conn, code="em6-rough", name="Roughing End Mill 6mm")
+    await _insert_item(conn, code="em6-carbide", name="Carbide End Mill 6mm 4 Flute")
+
+    results = await search_items(conn, "end mill 6mm")
+
+    assert len(results) == 3
+    assert {i.code for i in results} == {"em6-ball", "em6-rough", "em6-carbide"}
+
+
+async def test_search_items_caps_results_at_five(conn):
+    for i in range(7):
+        await _insert_item(conn, code=f"bolt_{i}", name=f"Bolt Type {i}")
+
+    results = await search_items(conn, "bolt")
+
+    assert len(results) == 5
+
+
+async def test_search_items_excludes_inactive_items(conn):
+    await _insert_item(conn, code="retired_item", name="Retired Item", is_active=False)
+
+    results = await search_items(conn, "retired")
+
+    assert results == []
+
+
+async def test_search_items_blank_query_returns_nothing(conn):
+    await _insert_item(conn, code="cutting_oil")
+
+    results = await search_items(conn, "   ")
+
+    assert results == []

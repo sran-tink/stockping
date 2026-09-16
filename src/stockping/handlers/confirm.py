@@ -234,7 +234,7 @@ async def confirmation_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
     try:
         async with pool.connection() as conn:
             peek = await get_pending_action(conn, worker.telegram_id)
-            if peek is None or peek.action_type == "pick_item":
+            if peek is None or peek.action_type in ("pick_item", "guided"):
                 return
 
             pending = await claim_pending_action(conn, worker.telegram_id)

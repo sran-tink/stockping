@@ -165,12 +165,46 @@ Exact code match first. If no exact match: case-insensitive and underscore/space
 
 This applies to every command that takes an item.
 
+## 6a. Guided Flow, `/menu`, and Natural-Language Search (milestone 8)
+
+`/menu` sends a role-aware inline keyboard (worker: Use/Request/Report/Help; PIC/admin additionally: Restock/Check Stock/Low Stock/Daily Digest) — tapping an action either runs the read-only command in place (`/low`, `/digest`, `/help`) or starts the guided flow below for `/use`, `/request`, `/report`, `/restock`, `/stock`. Every permission check is re-enforced in the callback handler itself, not just by hiding the button — a worker who somehow sends `menu:restock` still gets the "PIC only" reply.
+
+**Hybrid, not a replacement.** `/use <item> <qty> [note]` (and `/restock`, `/request`, `/report`, `/stock`) still work exactly as before — typed commands and their parsing/validation/write logic (`handlers/ledger.py`, `handlers/reports.py`, `handlers/pic.py`) are untouched. Only a *bare* command with no arguments — or the matching `/menu` button — starts the guided flow instead.
+
+**Guided flow shape** (same for use/request/restock; `/stock` stops after picking an item and shows its detail read-only; `/report` asks Damaged/Missing before searching):
+
+```
+search (type a name/size/code, or Cancel)
+  -> pick (up to 5 item buttons, or Search Again/Cancel on no results)
+  -> qty (buttons 1/2/3/Other quantity, or Cancel)
+  -> note (type free text, or Skip/Cancel)
+  -> hands off into the existing §4a Yes/No confirm — no separate write path
+```
+
+State lives in the same `pending_actions` table §4a uses (`action_type = 'guided'`, one row per sender, ~2-minute TTL, crash-survivable — never in-process/`ConversationHandler` state). Every step re-validates the tapped message's id against the row's `prompt_message_id` exactly like §4a's confirm buttons, so a stale button under a superseded step can't resume or corrupt a newer one. The flow never writes to the ledger itself: its last step calls the exact same `stage_and_send_confirm` helper a typed command calls, so there remains exactly one write path per action type.
+
+Guided `/restock` and `/stock` are PIC/admin-only (matching `/stock`'s existing typed-command permission). Typed `/restock <item> <qty>` itself stays open to any worker — that is an intentional, pre-existing v1 trust-model decision (§2), not something this milestone changed.
+
+**Natural-language item search** (`search_items` in `stockping/items.py`) — separate from §6's `resolve_item`, which typed commands keep using unchanged:
+
+1. Exact active item code
+2. Case-insensitive partial code
+3. Case-insensitive full name match
+4. Case-insensitive partial name match
+5. `items.aliases` (a `TEXT[]`, empty by default) when an item has any
+6. Multi-word token match across name words, regardless of order (`"6mm end mill"` matches `"Carbide End Mill 6mm 4 Flute"`)
+7. Fuzzy suggestion-only fallback (difflib) only if nothing above matched at all
+
+Always returns 0–5 candidates as buttons; never auto-selects, even for a single result — the worker always taps to confirm which item they mean.
+
+`aliases` is owner-managed: the schema column exists (`items.aliases TEXT[] NOT NULL DEFAULT '{}'`) and `search_items` matches against it when non-empty, but no aliases are populated by application code. The PIC/owner adds them later via direct SQL (`UPDATE items SET aliases = ARRAY['coolant','cutting fluid'] WHERE code = '...'`) once they decide it's worth doing for specific items — there is no in-bot alias-management UI.
+
 ## 7. Implementation Notes
 
 - python-telegram-bot v20+: handlers are `async def`; DB calls go through async psycopg only, via the shared `psycopg_pool.AsyncConnectionPool` (see `CLAUDE.md` → Database). No `asyncio.to_thread()` wrapping sync psycopg — one DB-access style in the whole codebase.
 - Exactly one process may call `getUpdates` — never run two bot instances on one token.
 - Unknown-senders check happens in a single `TypeHandler`/filter before command handlers — one gate, not per-command.
-- Plain-text (non-command) messages go through one handler with fixed precedence: (1) message is a reply to a tracked alert DM → acknowledgment path; (2) else sender has a `pending_actions` row under ~2 min old and the text is `Y`/`N` → confirmation path (§4a's plain-text fallback); (3) else ignore. A sender who is both PIC and worker can match (1) and (2) at once — precedence resolves it, and the two paths never both fire. A pending row staged as `pick_item` (§6's item picker) has no Y/N meaning and is left untouched by this path — it can only be resolved by tapping a candidate button.
+- Plain-text (non-command) messages go through one handler with fixed precedence: (1) message is a reply to a tracked alert DM → acknowledgment path; (2) else sender has an in-progress guided flow (§6a) awaiting free text (a search query, a custom quantity, or a note) → guided-flow path; (3) else sender has a `pending_actions` row under ~2 min old and the text is `Y`/`N` → confirmation path (§4a's plain-text fallback); (4) else ignore. A sender who is both PIC and worker can match (1) and (3) at once — precedence resolves it, and the two paths never both fire. A pending row staged as `pick_item` (§6's item picker) or `guided` (§6a) has no Y/N meaning and is left untouched by the confirmation path — it can only be resolved by tapping a button (or, for a guided flow, by the matching free-text step above).
 - `CallbackQueryHandler` updates (the inline Yes/No/pick buttons) are a separate Telegram update type from the plain-text `MessageHandler` above; the (1)/(2)/(3) precedence list is scoped to text messages only and never applies to, or interacts with, button taps. `registration_gate` branches on `update.callback_query` before its command/plain-text logic, so an unregistered/unknown sender's button tap is rejected the same way an unregistered command is — via `callback_query.answer(..., show_alert=True)` rather than a chat reply.
 - All timestamps are TIMESTAMPTZ; the bot formats in a single configured timezone (site local).
 - Every handler logs: telegram_id, command, resolved item, result. The ledger is the audit trail; logs are for debugging only.

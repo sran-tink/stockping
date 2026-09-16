@@ -92,19 +92,28 @@ def build_start_reply(worker: Worker | None, telegram_id: int) -> str:
 
 def build_help_text(role: str) -> str:
     lines = [
+        "Use /menu to choose an action.",
+        "",
+        "You can also use typed shortcuts, for example:",
+        "/use CUT-EM-006-4F 2",
+        "",
+        "To find an item, type a name, size, or code:",
+        "6mm end mill, M6 screw, EDM wire, coolant.",
+        "",
         "Available commands:",
         "/start — check registration and greet you",
         "/help — this message",
-        "/use <item> <qty> [note] — log usage",
-        "/restock <item> <qty> [note] — log a restock",
-        "/request <item> <qty> [note] — request from the PIC",
-        "/report <damaged|missing> <item> <qty> [note] — report damage or a missing item",
+        "/menu — tap-based menu of actions",
+        "/use <item> <qty> [note] — log usage (or /use alone to be guided)",
+        "/restock <item> <qty> [note] — log a restock (or /restock alone to be guided)",
+        "/request <item> <qty> [note] — request from the PIC (or /request alone to be guided)",
+        "/report <damaged|missing> <item> <qty> [note] — report damage or a missing item (or /report alone to be guided)",
         "/list [search] — browse or search items and current stock",
     ]
     if role == "pic":
         lines += [
             "/low — items at or below threshold",
-            "/stock <item> — current stock + recent history",
+            "/stock <item> — current stock + recent history (or /stock alone to be guided)",
             "/digest — today's totals and outstanding alerts",
             "/additem <code> <unit> <threshold> <name...> — create an item",
             "/setthreshold <item> <qty> — update an item's reorder threshold",

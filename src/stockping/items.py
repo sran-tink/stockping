@@ -29,6 +29,11 @@ _FUZZY_CUTOFF = 0.6
 # plausible codes — bot-spec.md §6's "multiple ... ask which" case.
 _CANDIDATE_LIMIT = 3
 
+# Most candidates offered by the guided-flow item picker (milestone 8,
+# bot-spec.md §6a) — a natural-language search ("6mm end mill") can match
+# many items; the worker taps one instead of retyping a code.
+_SEARCH_LIMIT = 5
+
 
 @dataclass(frozen=True)
 class Item:
@@ -93,6 +98,16 @@ async def list_items(conn: AsyncConnection, search: str | None = None) -> list[I
             await cur.execute(f"SELECT {_ITEM_COLUMNS} FROM items WHERE is_active ORDER BY code")
         rows = await cur.fetchall()
     return [Item(**row) for row in rows]
+
+
+async def get_item_by_id(conn: AsyncConnection, item_id: int) -> Item | None:
+    """Re-fetch by id — used wherever a caller must re-validate a
+    previously-shown item is still active before acting on it (a guided
+    flow's picker taps and confirm step never trust cached qty/is_active)."""
+    async with conn.cursor() as cur:
+        await cur.execute(f"SELECT {_ITEM_COLUMNS} FROM items WHERE id = %s AND is_active", (item_id,))
+        row = await cur.fetchone()
+    return Item(**row) if row is not None else None
 
 
 async def item_code_exists(conn: AsyncConnection, code: str) -> bool:
@@ -163,3 +178,89 @@ async def resolve_item(conn: AsyncConnection, query: str) -> ItemMatch:
         return ItemMatch(item=None, candidates=tuple(candidates_by_normalized[c] for c in close))
 
     return ItemMatch(item=None, suggestion=None)
+
+
+async def search_items(conn: AsyncConnection, query: str, limit: int = _SEARCH_LIMIT) -> list[Item]:
+    """Natural-language item search for the guided flow (milestone 8,
+    bot-spec.md §6a) — "6mm end mill", "M6 screw", "coolant" — as opposed to
+    resolve_item's single-code resolution used by typed commands.
+
+    Search order (required order, milestone 8 Feature 3):
+      1. exact active item code
+      2. case-insensitive partial code
+      3. case-insensitive full name match
+      4. case-insensitive partial name match
+      5. alias field, when an item has any (owner-managed; never populated
+         by application code — see the `aliases` column comment in schema.sql)
+      6. token match across name words (multi-word queries like "6mm end mill"
+         matching "End Mill 6mm 4 Flute" regardless of word order), then
+      7. fuzzy suggestion-only fallback (difflib against code+name) if
+         nothing above matched at all.
+
+    Always returns candidates for the caller to present as buttons — never
+    auto-selects, even when there's exactly one result (bot-spec.md §6a:
+    the worker must tap before a guided workflow continues).
+    """
+    query = query.strip()
+    if not query:
+        return []
+
+    async with conn.cursor() as cur:
+        await cur.execute(
+            f"""
+            SELECT {_ITEM_COLUMNS} FROM (
+                SELECT {_ITEM_COLUMNS},
+                    CASE
+                        WHEN code = %(query)s THEN 1
+                        WHEN code ILIKE %(pattern)s THEN 2
+                        WHEN name ILIKE %(query)s THEN 3
+                        WHEN name ILIKE %(pattern)s THEN 4
+                        WHEN EXISTS (SELECT 1 FROM unnest(aliases) AS a WHERE a ILIKE %(pattern)s) THEN 5
+                        ELSE 9
+                    END AS priority
+                FROM items
+                WHERE is_active
+            ) matched
+            WHERE priority < 9
+            ORDER BY priority, code
+            LIMIT %(limit)s
+            """,
+            {"query": query, "pattern": f"%{query}%", "limit": limit},
+        )
+        rows = await cur.fetchall()
+    if rows:
+        return [Item(**row) for row in rows]
+
+    tokens = query.split()
+    if len(tokens) > 1:
+        conditions = " AND ".join(f"name ILIKE %(t{i})s" for i in range(len(tokens)))
+        params = {f"t{i}": f"%{token}%" for i, token in enumerate(tokens)}
+        params["limit"] = limit
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT {_ITEM_COLUMNS} FROM items WHERE is_active AND ({conditions}) ORDER BY code LIMIT %(limit)s",
+                params,
+            )
+            rows = await cur.fetchall()
+        if rows:
+            return [Item(**row) for row in rows]
+
+    async with conn.cursor() as cur:
+        await cur.execute(f"SELECT {_ITEM_COLUMNS} FROM items WHERE is_active")
+        all_rows = await cur.fetchall()
+    all_items = [Item(**row) for row in all_rows]
+
+    by_key: dict[str, Item] = {}
+    for item in all_items:
+        by_key[_normalize(item.code)] = item
+        by_key[_normalize(item.name)] = item
+
+    close = difflib.get_close_matches(_normalize(query), by_key.keys(), n=limit, cutoff=_FUZZY_CUTOFF)
+    seen_ids: set[int] = set()
+    result: list[Item] = []
+    for key in close:
+        item = by_key[key]
+        if item.id not in seen_ids:
+            seen_ids.add(item.id)
+            result.append(item)
+    return result

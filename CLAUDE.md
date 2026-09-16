@@ -80,7 +80,8 @@ Telegram (workers + PIC) ──▶ Python process
 
 - python-telegram-bot v20+ is fully async: handlers are `async def`. All DB access goes through async psycopg (see Database section) — don't reach for `asyncio.to_thread()` for DB calls, that's the pattern this project specifically avoids.
 - Only ONE process may call `getUpdates` at a time — don't run two bot instances against the same token.
-- Item lookup (exact code → case/underscore-insensitive → fuzzy match; see `docs/bot-spec.md` §6) is one shared resolver used by every command that takes an item — don't reimplement matching per-handler.
+- Item lookup (exact code → case/underscore-insensitive → fuzzy match; see `docs/bot-spec.md` §6) is one shared resolver used by every command that takes an item — don't reimplement matching per-handler. `resolve_item` (typed commands) and `search_items` (guided flow's natural-language search, milestone 8, bot-spec.md §6a) are deliberately separate functions with different jobs — don't merge them.
+- `handlers/guided.py`'s guided flows never write to the ledger or another table directly: every flow hands off into `stage_and_send_confirm`/`handlers/confirm.py`, the exact same Yes/No mechanism typed commands use. If you add a new guided flow, wire it the same way — don't give it its own apply/write path.
 
 ## Testing
 
@@ -95,3 +96,4 @@ Tests run against a real Postgres database built from `schema.sql` once per sess
 5. PIC commands: /low, /stock, /digest
 6. /list [search] (FR-5, bot-spec.md §2)
 7. Confirm-before-write (Yes/No inline buttons, all DB-affecting commands) + multi-candidate item picker (bot-spec.md §4a, §6)
+8. Role-aware inline `/menu` + guided (tap-driven) `/use`, `/request`, `/report`, `/restock`, `/stock` when invoked with no arguments; natural-language item search (`search_items`) with an owner-managed, not-yet-populated `aliases` column (bot-spec.md §6a)

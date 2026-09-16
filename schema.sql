@@ -32,6 +32,11 @@ CREATE UNIQUE INDEX idx_workers_single_active_pic ON workers ((role)) WHERE role
 -- current_qty is a derived cache — see the trigger below. Both quantity
 -- columns are NOT NULL: a NULL in either makes the low-stock comparison
 -- evaluate to NULL, and the item would silently never alert.
+-- aliases: owner-managed search keywords (milestone 8, bot-spec.md §6a).
+-- Empty by default and never populated by application code — the PIC/owner
+-- adds them manually later via direct SQL once alias support is safe to
+-- use. search_items (stockping.items) matches against this when non-empty;
+-- resolve_item (the typed-command exact/fuzzy resolver) does not use it.
 CREATE TABLE items (
     id                SERIAL PRIMARY KEY,
     code              TEXT NOT NULL UNIQUE,
@@ -40,6 +45,7 @@ CREATE TABLE items (
     current_qty       NUMERIC(10, 2) NOT NULL DEFAULT 0,
     reorder_threshold NUMERIC(10, 2) NOT NULL DEFAULT 0,
     is_active         BOOLEAN NOT NULL DEFAULT true,
+    aliases           TEXT[] NOT NULL DEFAULT '{}',
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -116,7 +122,7 @@ CREATE TABLE pending_actions (
     action_type       TEXT NOT NULL CHECK (action_type IN (
                           'use', 'restock', 'request', 'report',
                           'additem', 'setthreshold', 'adduser', 'count',
-                          'pick_item'
+                          'pick_item', 'guided'
                       )),
     payload           JSONB NOT NULL,
     prompt            TEXT NOT NULL,

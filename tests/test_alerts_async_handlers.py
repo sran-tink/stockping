@@ -65,6 +65,7 @@ async def test_reply_to_a_tracked_alert_is_acknowledged_and_never_reaches_confir
 
 async def test_reply_that_is_not_a_tracked_alert_falls_through_to_confirmation(monkeypatch):
     monkeypatch.setattr(alerts, "acknowledge_alert_event", AsyncMock(return_value=None))
+    monkeypatch.setattr(alerts, "guided_text_reply", AsyncMock(return_value=False))
     confirmation = AsyncMock()
     monkeypatch.setattr(alerts, "confirmation_reply", confirmation)
     message = make_message("Y", reply_to_message_id=123456)
@@ -80,6 +81,7 @@ async def test_reply_that_is_not_a_tracked_alert_falls_through_to_confirmation(m
 async def test_plain_message_with_no_reply_never_touches_alert_events(monkeypatch):
     ack = AsyncMock(side_effect=AssertionError("must not query alert_events for a non-reply message"))
     monkeypatch.setattr(alerts, "acknowledge_alert_event", ack)
+    monkeypatch.setattr(alerts, "guided_text_reply", AsyncMock(return_value=False))
     confirmation = AsyncMock()
     monkeypatch.setattr(alerts, "confirmation_reply", confirmation)
     message = make_message("Y")
@@ -94,6 +96,7 @@ async def test_plain_message_with_no_reply_never_touches_alert_events(monkeypatc
 
 async def test_ack_lookup_db_error_falls_through_to_confirmation_instead_of_raising(monkeypatch):
     monkeypatch.setattr(alerts, "acknowledge_alert_event", AsyncMock(side_effect=RuntimeError("connection reset")))
+    monkeypatch.setattr(alerts, "guided_text_reply", AsyncMock(return_value=False))
     confirmation = AsyncMock()
     monkeypatch.setattr(alerts, "confirmation_reply", confirmation)
     message = make_message("Y", reply_to_message_id=555)

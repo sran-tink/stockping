@@ -2,11 +2,12 @@
 it precedence over the confirm-before-write flow.
 
 bot-spec.md §7's fixed precedence for plain-text messages: (1) message is a
-reply to a tracked alert DM -> acknowledgment path; (2) else sender has a
-pending_actions row and the text is Y/N -> confirmation path
-(handlers/confirm.py's confirmation_reply); (3) else ignore. A sender who is
-both PIC and worker can match (1) and (2) at once — this ordering is what
-keeps the two from firing together.
+reply to a tracked alert DM -> acknowledgment path; (2) else sender has an
+in-progress guided flow (milestone 8) awaiting free text -> guided-flow
+path; (3) else sender has a pending_actions row and the text is Y/N ->
+confirmation path (handlers/confirm.py's confirmation_reply); (4) else
+ignore. A sender who is both PIC and worker can match (1) and (3) at once —
+this ordering is what keeps the two from firing together.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from telegram.ext import ContextTypes
 
 from stockping.alert_events import acknowledge_alert_event
 from stockping.handlers.confirm import confirmation_reply
+from stockping.handlers.guided import guided_text_reply
 
 logger = logging.getLogger(__name__)
 
@@ -51,5 +53,7 @@ async def _try_acknowledge(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def plain_text_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if await _try_acknowledge(update, context):
+        return
+    if await guided_text_reply(update, context):
         return
     await confirmation_reply(update, context)

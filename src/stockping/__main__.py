@@ -25,7 +25,16 @@ from stockping.handlers.alerts import plain_text_reply
 from stockping.handlers.basic import help_command, registration_gate, start
 from stockping.handlers.catalog import list_command
 from stockping.handlers.confirm import confirm_callback
-from stockping.handlers.ledger import restock_command, use_command
+from stockping.handlers.guided import (
+    guided_callback,
+    menu_callback,
+    menu_command,
+    report_command_entry,
+    request_command_entry,
+    restock_command_entry,
+    stock_command_entry,
+    use_command_entry,
+)
 from stockping.handlers.pic import (
     additem_command,
     adduser_command,
@@ -33,9 +42,7 @@ from stockping.handlers.pic import (
     digest_command,
     low_command,
     setthreshold_command,
-    stock_command,
 )
-from stockping.handlers.reports import report_command, request_command
 
 logger = logging.getLogger("stockping")
 
@@ -66,19 +73,22 @@ def build_application(config: Config) -> Application:
     application.add_handler(TypeHandler(Update, registration_gate), group=-1)
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
-    application.add_handler(CommandHandler("use", use_command))
-    application.add_handler(CommandHandler("restock", restock_command))
-    application.add_handler(CommandHandler("request", request_command))
-    application.add_handler(CommandHandler("report", report_command))
+    application.add_handler(CommandHandler("menu", menu_command))
+    application.add_handler(CommandHandler("use", use_command_entry))
+    application.add_handler(CommandHandler("restock", restock_command_entry))
+    application.add_handler(CommandHandler("request", request_command_entry))
+    application.add_handler(CommandHandler("report", report_command_entry))
     application.add_handler(CommandHandler("list", list_command))
     application.add_handler(CommandHandler("low", low_command))
-    application.add_handler(CommandHandler("stock", stock_command))
+    application.add_handler(CommandHandler("stock", stock_command_entry))
     application.add_handler(CommandHandler("digest", digest_command))
     application.add_handler(CommandHandler("additem", additem_command))
     application.add_handler(CommandHandler("setthreshold", setthreshold_command))
     application.add_handler(CommandHandler("adduser", adduser_command))
     application.add_handler(CommandHandler("count", count_command))
     application.add_handler(CallbackQueryHandler(confirm_callback, pattern=r"^(confirm|pick):"))
+    application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
+    application.add_handler(CallbackQueryHandler(guided_callback, pattern=r"^(use|request|report|restock|stock|search):"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, plain_text_reply))
 
     application.job_queue.run_repeating(evaluator_tick, interval=EVALUATOR_INTERVAL_SECONDS, first=EVALUATOR_INTERVAL_SECONDS)
