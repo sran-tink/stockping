@@ -96,6 +96,10 @@ git bundle create stockping.bundle prod
 gcloud compute scp stockping.bundle stockping-vm:/tmp/stockping.bundle --zone <zone>
 ```
 
+(`gcloud compute scp` needs the gcloud CLI installed on Windows. It's
+simpler to use the browser SSH window's **Upload file** button, then
+`mv ~/stockping.bundle /tmp/`.)
+
 Then in step 4, clone from `/tmp/stockping.bundle` instead of GitHub. To
 update later, re-copy a fresh bundle to the same path and run `update.sh`.
 
@@ -267,11 +271,12 @@ On your machine: merge the change into `prod` and push it
 sudo bash /opt/stockping/deploy/update.sh
 ```
 
-If `schema.sql` changed, `update.sh` stops before restarting. **Never
-re-run `schema.sql` on the live DB**, because it starts with `DROP TABLE
-... CASCADE`. Take a backup (`deploy/backup-now.sh`), apply the equivalent
-`ALTER TABLE` statements by hand with `sudo -u stockping psql -d
-stockping`, then `sudo systemctl restart stockping`.
+If the incoming commits change `schema.sql`, `update.sh` refuses to update
+anything, and re-running it keeps refusing. **Never re-run `schema.sql` on
+the live DB**, because it starts with `DROP TABLE ... CASCADE`. Take a
+backup (`deploy/backup-now.sh`), apply the equivalent `ALTER TABLE`
+statements by hand with `sudo -u stockping psql -d stockping`, then run
+`sudo bash /opt/stockping/deploy/update.sh --schema-applied`.
 
 ### Restoring a backup
 

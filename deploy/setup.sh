@@ -97,12 +97,21 @@ fi
 # schema.sql is destructive (DROP TABLE ... CASCADE). Apply it only to an
 # empty database. Once there's data, schema changes are hand-written,
 # non-destructive ALTERs (see docs/progress.md on past schema drift).
-if [[ $(as_app psql -d "$DB_NAME" -tAc "SELECT to_regclass('public.workers') IS NULL") == t ]]; then
-    log "Empty database — applying schema.sql"
-    as_app psql -v ON_ERROR_STOP=1 -d "$DB_NAME" -f "$APP_DIR/schema.sql"
-else
-    log "Tables already exist — NOT applying schema.sql (it would wipe all data)"
-fi
+# Capture into a variable first so a failed psql (e.g. can't connect) trips
+# `set -e`, instead of reading as "tables exist".
+db_is_empty=$(as_app psql -d "$DB_NAME" -tAc "SELECT to_regclass('public.workers') IS NULL")
+case "$db_is_empty" in
+    t)
+        log "Empty database — applying schema.sql"
+        as_app psql -v ON_ERROR_STOP=1 -d "$DB_NAME" -f "$APP_DIR/schema.sql"
+        ;;
+    f)
+        log "Tables already exist — NOT applying schema.sql (it would wipe all data)"
+        ;;
+    *)
+        die "unexpected answer checking for existing tables: '$db_is_empty'"
+        ;;
+esac
 
 # ── Python env ──────────────────────────────────────────────────────────
 log "Syncing Python dependencies (uv sync --frozen --no-dev)"
