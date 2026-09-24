@@ -1,0 +1,29 @@
+[Unit]
+Description=StockPing Telegram inventory bot (long polling + 60s evaluator)
+Documentation=file:///opt/stockping/docs/deployment.md
+Wants=network-online.target postgresql.service
+After=network-online.target postgresql.service
+# Never give up restarting. With a finite start limit, a long network or DB
+# outage at boot would trip it and leave the bot permanently down — which
+# silently stops every PIC alert. Visibility comes from the heartbeat timer
+# (stockping-heartbeat.timer) instead of OnFailure=.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=stockping
+Group=stockping
+WorkingDirectory=/opt/stockping
+EnvironmentFile=/etc/stockping/stockping.env
+Environment=PYTHONUNBUFFERED=1
+# --no-sync/--frozen: run the venv deploy/setup.sh and deploy/update.sh
+# already built. Never resolve or download packages at boot.
+ExecStart=/usr/local/bin/uv run --frozen --no-sync python -m stockping
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

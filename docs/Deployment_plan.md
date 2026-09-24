@@ -2,6 +2,10 @@
 
 How to host StockPing reliably, 24/7, for free (or as close to it as possible).
 
+> **Implemented on the `prod` branch:** the scripts and systemd units are in
+> `deploy/`, and the step-by-step runbook (including which accounts to create)
+> is [`deployment.md`](deployment.md).
+
 ## Constraints that shape everything below
 
 - **Must stay running continuously.** The bot uses Telegram long-polling

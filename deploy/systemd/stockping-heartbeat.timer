@@ -1,0 +1,9 @@
+[Unit]
+Description=Ping healthchecks.io every 5 minutes while StockPing is healthy
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

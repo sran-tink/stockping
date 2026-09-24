@@ -1,0 +1,11 @@
+[Unit]
+Description=StockPing daily pg_dump backup
+Wants=postgresql.service
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=stockping
+Group=stockping
+EnvironmentFile=/etc/stockping/stockping.env
+ExecStart=/bin/bash /opt/stockping/deploy/backup.sh

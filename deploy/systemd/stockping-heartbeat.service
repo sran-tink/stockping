@@ -1,0 +1,11 @@
+[Unit]
+Description=StockPing heartbeat ping to healthchecks.io
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=stockping
+Group=stockping
+EnvironmentFile=/etc/stockping/stockping.env
+ExecStart=/bin/bash /opt/stockping/deploy/heartbeat.sh

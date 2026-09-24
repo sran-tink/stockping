@@ -1,0 +1,5 @@
+# Deploy files run on Linux — keep them LF even when edited on Windows
+# (core.autocrlf would otherwise check them out as CRLF, which breaks
+# bash shebangs and systemd unit parsing).
+*.sh        text eol=lf
+deploy/**   text eol=lf
