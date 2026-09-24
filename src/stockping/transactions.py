@@ -55,9 +55,11 @@ async def insert_transaction(
 ) -> TransactionResult:
     """Insert a ledger row and return its id plus the item's post-trigger state.
 
-    The INSERT and the trigger's UPDATE of items.current_qty run inside
-    the same statement's transaction, so the follow-up SELECT below always
-    sees this transaction's own effect applied — see data-model.md §3.
+    The INSERT and the trigger's UPDATE of items.current_qty are one
+    statement, so they commit (or fail) together — see data-model.md §3.
+    The follow-up SELECT is a separate statement (the pool is autocommit):
+    it always reflects this insert, and may also reflect another write that
+    committed in between, which is fine for the "Remaining: N" reply.
     """
     async with conn.cursor() as cur:
         await cur.execute(

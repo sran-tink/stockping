@@ -291,7 +291,10 @@ async def test_apply_request_ledgers_and_notifies_pic(monkeypatch):
         None, item_id=GLOVE.id, type="request", idempotency_key="request:42",
         message='📨 Request from Ali: 3 pcs safety_glove. "for line B"',
     )
-    bot.send_message.assert_awaited_once_with(chat_id=PIC.telegram_id, text='📨 Request from Ali: 3 pcs safety_glove. "for line B"')
+    # A request doesn't escalate, so it carries no Acknowledge button.
+    bot.send_message.assert_awaited_once_with(
+        chat_id=PIC.telegram_id, text='📨 Request from Ali: 3 pcs safety_glove. "for line B"', reply_markup=None
+    )
     reports.set_alert_event_message_id.assert_awaited_once_with(None, event.id, 777)
     assert reply == "📨 Request sent to PIC: 3 pcs safety_glove."
 
@@ -363,6 +366,10 @@ async def test_apply_report_damage_ledgers_with_damage_type_and_notifies_pic(mon
         message='⚠️ DAMAGED — vernier_caliper x1, reported by Ali: "dropped and bent"',
     )
     assert reply == "🛠️ Recorded: 1 pcs vernier_caliper damaged. PIC notified."
+    # Damage escalates until acknowledged, so its DM carries the ack button
+    # keyed on this alert_events row's id (audit C1/C2).
+    markup = bot.send_message.call_args.kwargs["reply_markup"]
+    assert [b.callback_data for row in markup.inline_keyboard for b in row] == ["ack:3"]
 
 
 async def test_apply_report_missing_ledgers_with_missing_type(monkeypatch):

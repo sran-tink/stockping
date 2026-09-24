@@ -190,8 +190,12 @@ async def confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
         pending = await claim_pending_action(conn, worker.telegram_id, prompt_message_id=query.message.message_id)
         if pending is None:
-            await query.answer()
-            await query.edit_message_text(EXPIRED_TEXT)
+            # Toast only — never edit the message here. On a fast double-tap
+            # the first tap has already replaced this message with the
+            # "✅ Recorded…" result; overwriting that with "expired" would
+            # make a successful write look like a failure and invite a
+            # duplicate re-entry.
+            await query.answer(EXPIRED_TEXT)
             return
 
         if data == CONFIRM_NO_DATA:

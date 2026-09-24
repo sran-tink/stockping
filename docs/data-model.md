@@ -64,7 +64,7 @@ Rules: **no UPDATE, no DELETE, ever.** The application only INSERTs. Sign conven
 | acknowledged_at | TIMESTAMPTZ NULL | Set when PIC acknowledges (escalation timer) |
 | escalation_count | INT NOT NULL DEFAULT 0 | Escalations sent so far; evaluator stops at 3 |
 | last_notified_at | TIMESTAMPTZ | When the last DM went out (initial or escalation) — drives the 30-min escalation gap |
-| telegram_message_id | BIGINT NULL | Message ID of the PIC DM; matched against `message.reply_to_message.message_id` to resolve which alert a reply acknowledges |
+| telegram_message_id | BIGINT NULL | Message ID of the most recent PIC DM for this alert (the original, then each reminder). Informational — acknowledgment goes by the alert's own `id` via the `ack:<id>` button (bot-spec.md §4), never by message id, since message ids are only unique per chat |
 | created_at | TIMESTAMPTZ | |
 
 **Idempotency key formats.** The column is UNIQUE across all types, so each key must be unique per *logical event*:
@@ -107,7 +107,7 @@ WHERE s.item_id = i.id AND s.alert_type = 'low_stock'
 RETURNING s.item_id, s.last_sent_at, i.code, i.unit, i.current_qty, i.reorder_threshold;
 ```
 
-The claim is a single atomic statement, so two ticks — or two processes — can never both send for the same episode. Insert the `alert_events` row in the same transaction as the claim, then send the DM and store `telegram_message_id`. A crash between commit and send loses that one alert; the 4-hour re-alert bounds the gap.
+The claim is a single atomic statement, so two ticks — or two processes — can never both send for the same episode. The evaluator runs the re-arm, the claim, and the `alert_events` inserts in one explicit transaction (`conn.transaction()` — the shared pool is autocommit, so this has to be opened explicitly), then sends the DMs *after* it commits and stores `telegram_message_id`. If the insert fails, the claim rolls back with it and the next tick alerts normally. A crash or failed send between commit and send loses that one DM; the 4-hour re-alert bounds the gap.
 
 **`clock_timestamp()`, not `now()`, for `last_sent_at`.** `now()` is fixed for the lifetime of the enclosing transaction (it's `transaction_timestamp()`), so two claims issued inside one transaction would get an identical `last_sent_at` and therefore an identical `low_stock:<item_id>:<last_sent_at>` idempotency key — the second claim's alert insert would silently collide with the first. `clock_timestamp()` always reflects real statement-execution time regardless of transaction boundaries. The 4-hour cooldown comparison above still uses `now()`, which is fine there — it only needs to be stable *within* one evaluator tick, not across ticks.
 

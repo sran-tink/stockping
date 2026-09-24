@@ -29,7 +29,7 @@ from stockping.handlers.common import (
     item_label,
     parse_qty,
 )
-from stockping.handlers.keyboards import stage_and_send_confirm, stage_item_picker
+from stockping.handlers.keyboards import build_ack_keyboard, stage_and_send_confirm, stage_item_picker
 from stockping.items import Item, resolve_item
 from stockping.transactions import insert_transaction
 from stockping.workers import Worker, get_active_pic
@@ -46,6 +46,7 @@ REPORT_CANCELLED_TEXT = "❌ Report cancelled."
 _REPORT_KIND_TO_TYPE = {"damaged": "damage", "damage": "damage", "missing": "missing"}
 _TYPE_TO_VERB = {"damage": "damaged", "missing": "missing"}
 _TYPE_TO_LABEL = {"damage": "DAMAGED", "missing": "MISSING"}
+_ACKNOWLEDGEABLE_TYPES = {"damage", "missing"}
 
 
 # ── pure parsing/formatting helpers ─────────────────────────────────────
@@ -123,7 +124,10 @@ async def _notify_pic(bot, conn, *, item_id: int, type_: str, transaction_id: in
             logger.info("alert already recorded — skipping duplicate DM idempotency_key=%s", idempotency_key)
             return
 
-        sent = await bot.send_message(chat_id=pic.telegram_id, text=message_text)
+        # Only damage/missing escalate until acknowledged (bot-spec.md §4),
+        # so only they carry an Acknowledge button; a request is FYI.
+        reply_markup = build_ack_keyboard(event.id) if type_ in _ACKNOWLEDGEABLE_TYPES else None
+        sent = await bot.send_message(chat_id=pic.telegram_id, text=message_text, reply_markup=reply_markup)
         await set_alert_event_message_id(conn, event.id, sent.message_id)
     except TelegramError:
         logger.warning(
