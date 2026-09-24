@@ -31,6 +31,7 @@ from stockping.alert_events import (
 )
 from stockping.digest_state import get_last_digest_sent_on, set_last_digest_sent_on
 from stockping.handlers.common import format_qty
+from stockping.handlers.keyboards import build_ack_keyboard
 from stockping.handlers.pic import build_digest_message, digest_window_for
 from stockping.item_alert_state import claim_low_stock_alerts, ensure_alert_state_rows, rearm_recovered_items
 from stockping.items import get_low_stock_items
@@ -70,14 +71,18 @@ async def run_low_stock_check(conn: AsyncConnection, bot: Bot, pic: Worker | Non
         logger.warning("no active PIC registered — skipping low-stock check")
         return
 
-    await ensure_alert_state_rows(conn)
-    await rearm_recovered_items(conn)
-    claims = await claim_low_stock_alerts(conn)
-
-    for claim in claims:
-        idempotency_key = f"low_stock:{claim.item_id}:{claim.last_sent_at.isoformat()}"
-        message = build_low_stock_message(claim.code, claim.unit, claim.current_qty, claim.reorder_threshold)
-        try:
+    # The claim (is_armed -> false) and its alert_events row commit together
+    # or not at all (data-model.md §2) — the pool is autocommit, so without
+    # this block a failure between the two would disarm the episode with no
+    # alert recorded, silencing it until the 4-hour re-alert. Telegram I/O
+    # stays outside the transaction so a slow send never holds row locks.
+    to_send = []
+    async with conn.transaction():
+        await ensure_alert_state_rows(conn)
+        await rearm_recovered_items(conn)
+        for claim in await claim_low_stock_alerts(conn):
+            idempotency_key = f"low_stock:{claim.item_id}:{claim.last_sent_at.isoformat()}"
+            message = build_low_stock_message(claim.code, claim.unit, claim.current_qty, claim.reorder_threshold)
             event = await insert_alert_event(
                 conn, item_id=claim.item_id, type="low_stock", idempotency_key=idempotency_key, message=message
             )
@@ -86,16 +91,20 @@ async def run_low_stock_check(conn: AsyncConnection, bot: Bot, pic: Worker | Non
                     "low-stock alert already recorded — skipping duplicate DM idempotency_key=%s", idempotency_key
                 )
                 continue
-            sent = await bot.send_message(chat_id=pic.telegram_id, text=message)
+            to_send.append((claim, event))
+
+    for claim, event in to_send:
+        try:
+            sent = await bot.send_message(chat_id=pic.telegram_id, text=event.message)
             await set_alert_event_message_id(conn, event.id, sent.message_id)
-            logger.info("low-stock alerted item_id=%s idempotency_key=%s", claim.item_id, idempotency_key)
+            logger.info("low-stock alerted item_id=%s idempotency_key=%s", claim.item_id, event.idempotency_key)
         except TelegramError:
             logger.warning(
                 "PIC DM failed (e.g. PIC hasn't pressed /start) pic_telegram_id=%s idempotency_key=%s",
-                pic.telegram_id, idempotency_key, exc_info=True,
+                pic.telegram_id, event.idempotency_key, exc_info=True,
             )
         except Exception:
-            logger.exception("low-stock notify failed idempotency_key=%s", idempotency_key)
+            logger.exception("low-stock notify failed idempotency_key=%s", event.idempotency_key)
 
 
 async def run_escalation_check(conn: AsyncConnection, bot: Bot, pic: Worker | None) -> None:
@@ -110,7 +119,9 @@ async def run_escalation_check(conn: AsyncConnection, bot: Bot, pic: Worker | No
         new_count = event.escalation_count + 1
         message = build_escalation_message(event.message, new_count)
         try:
-            sent = await bot.send_message(chat_id=pic.telegram_id, text=message)
+            sent = await bot.send_message(
+                chat_id=pic.telegram_id, text=message, reply_markup=build_ack_keyboard(event.id)
+            )
         except TelegramError:
             logger.warning(
                 "escalation DM failed pic_telegram_id=%s alert_event_id=%s",

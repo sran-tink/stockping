@@ -155,16 +155,15 @@ async def test_record_escalation_increments_count_and_stores_the_new_message_id(
 async def test_acknowledge_alert_event_sets_acknowledged_at(conn):
     item_id = await _insert_item(conn)
     event = await insert_alert_event(conn, item_id=item_id, type="damage", idempotency_key="damage:5", message="m")
-    await set_alert_event_message_id(conn, event.id, 777)
 
-    acked = await acknowledge_alert_event(conn, 777)
+    acked = await acknowledge_alert_event(conn, event.id)
 
     assert acked is not None
     assert acked.id == event.id
     assert acked.acknowledged_at is not None
 
 
-async def test_acknowledge_alert_event_returns_none_for_an_untracked_message_id(conn):
+async def test_acknowledge_alert_event_returns_none_for_an_unknown_id(conn):
     acked = await acknowledge_alert_event(conn, 424242)
 
     assert acked is None
@@ -173,13 +172,29 @@ async def test_acknowledge_alert_event_returns_none_for_an_untracked_message_id(
 async def test_acknowledge_alert_event_returns_none_when_already_acknowledged(conn):
     item_id = await _insert_item(conn)
     event = await insert_alert_event(conn, item_id=item_id, type="damage", idempotency_key="damage:6", message="m")
-    await set_alert_event_message_id(conn, event.id, 888)
-    first = await acknowledge_alert_event(conn, 888)
+    first = await acknowledge_alert_event(conn, event.id)
     assert first is not None
 
-    second = await acknowledge_alert_event(conn, 888)
+    second = await acknowledge_alert_event(conn, event.id)
 
     assert second is None
+
+
+async def test_acknowledge_still_works_after_an_escalation_replaced_the_message_id(conn):
+    """Regression test for audit C1: record_escalation overwrites
+    telegram_message_id with the reminder's id. Acknowledgment used to match
+    on that column, so acknowledging from the *original* alert silently
+    failed once a reminder had gone out. Keyed on the alert id, it can't."""
+    item_id = await _insert_item(conn)
+    event = await insert_alert_event(conn, item_id=item_id, type="damage", idempotency_key="damage:9", message="m")
+    await set_alert_event_message_id(conn, event.id, 100)  # original DM
+    await record_escalation(conn, event.id, 200)  # reminder 1 replaces it
+
+    acked = await acknowledge_alert_event(conn, event.id)
+
+    assert acked is not None
+    assert acked.acknowledged_at is not None
+    assert await get_events_due_for_escalation(conn) == []
 
 
 # ── get_unacknowledged_after_max_escalations ───────────────────────────────

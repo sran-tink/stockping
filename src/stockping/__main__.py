@@ -21,7 +21,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Mess
 from stockping.config import Config
 from stockping.db import create_pool
 from stockping.evaluator import evaluator_tick
-from stockping.handlers.alerts import plain_text_reply
+from stockping.handlers.alerts import ack_callback, plain_text_reply
 from stockping.handlers.basic import help_command, registration_gate, start
 from stockping.handlers.catalog import list_command
 from stockping.handlers.confirm import confirm_callback
@@ -87,6 +87,7 @@ def build_application(config: Config) -> Application:
     application.add_handler(CommandHandler("adduser", adduser_command))
     application.add_handler(CommandHandler("count", count_command))
     application.add_handler(CallbackQueryHandler(confirm_callback, pattern=r"^(confirm|pick):"))
+    application.add_handler(CallbackQueryHandler(ack_callback, pattern=r"^ack:\d+$"))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     application.add_handler(CallbackQueryHandler(guided_callback, pattern=r"^(use|request|report|restock|stock|search):"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, plain_text_reply))

@@ -18,6 +18,7 @@ from stockping.pending_actions import set_pending_action_message_id, upsert_pend
 CONFIRM_YES_DATA = "confirm:yes"
 CONFIRM_NO_DATA = "confirm:no"
 PICK_DATA_PREFIX = "pick:"
+ACK_DATA_PREFIX = "ack:"
 
 
 def build_confirm_keyboard() -> InlineKeyboardMarkup:
@@ -29,6 +30,15 @@ def build_confirm_keyboard() -> InlineKeyboardMarkup:
 def build_pick_keyboard(codes: list[str]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(code, callback_data=f"{PICK_DATA_PREFIX}{index}")] for index, code in enumerate(codes)]
+    )
+
+
+def build_ack_keyboard(alert_event_id: int) -> InlineKeyboardMarkup:
+    """The PIC's ✅ Acknowledge button on a damage/missing alert DM and on
+    each of its escalation reminders — every copy acknowledges the same
+    alert_events row (bot-spec.md §4)."""
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("✅ Acknowledge", callback_data=f"{ACK_DATA_PREFIX}{alert_event_id}")]]
     )
 
 

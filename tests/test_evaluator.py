@@ -139,6 +139,52 @@ async def test_run_low_stock_check_does_nothing_without_an_active_pic(conn):
     assert row["n"] == 0  # not even claimed, so a PIC registered later still sees the episode
 
 
+async def test_run_low_stock_check_rolls_back_the_claim_if_the_alert_row_fails(conn, monkeypatch):
+    """Regression test for audit C5: the claim (is_armed -> false) and its
+    alert_events row must commit together. If the insert fails, the claim
+    must be undone, so the next tick alerts instead of the episode staying
+    silently disarmed until the 4-hour re-alert."""
+    import stockping.evaluator as evaluator_module
+
+    item_id = await _insert_item(conn, current_qty=Decimal("8"), reorder_threshold=Decimal("10"))
+    monkeypatch.setattr(evaluator_module, "insert_alert_event", AsyncMock(side_effect=RuntimeError("db hiccup")))
+    bot = make_bot()
+
+    try:
+        await run_low_stock_check(conn, bot, PIC)
+    except RuntimeError:
+        pass  # evaluator_tick's outer handler logs this in production
+
+    bot.send_message.assert_not_awaited()
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT is_armed, last_sent_at FROM item_alert_state WHERE item_id = %s", (item_id,))
+        state = await cur.fetchone()
+    # ensure_alert_state_rows ran inside the same rolled-back transaction,
+    # so the row doesn't exist at all — and certainly isn't disarmed.
+    assert state is None or (state["is_armed"] is True and state["last_sent_at"] is None)
+
+    monkeypatch.undo()
+    await run_low_stock_check(conn, bot, PIC)  # next tick: alerts normally
+    bot.send_message.assert_awaited_once()
+
+
+async def test_run_low_stock_check_send_failure_keeps_the_alert_row(conn):
+    """The DM is sent after the transaction commits: a Telegram failure
+    leaves the claim + alert row recorded (no double alert next tick)."""
+    from telegram.error import Forbidden
+
+    await _insert_item(conn, current_qty=Decimal("8"), reorder_threshold=Decimal("10"))
+    bot = SimpleNamespace(send_message=AsyncMock(side_effect=Forbidden("bot was blocked")))
+
+    await run_low_stock_check(conn, bot, PIC)  # must not raise
+
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT count(*) AS n, max(telegram_message_id) AS mid FROM alert_events WHERE type = 'low_stock'")
+        row = await cur.fetchone()
+    assert row["n"] == 1
+    assert row["mid"] is None
+
+
 # ── run_escalation_check ─────────────────────────────────────────────────
 
 
@@ -158,6 +204,10 @@ async def test_run_escalation_check_resends_and_increments_the_count(conn):
     kwargs = bot.send_message.call_args.kwargs
     assert kwargs["chat_id"] == PIC.telegram_id
     assert kwargs["text"] == "🔁 Reminder (1/3) — ⚠️ DAMAGED — x1"
+    # Each reminder carries the same alert's Acknowledge button (audit C1):
+    # tapping it on any copy acknowledges this one row.
+    buttons = [b.callback_data for row in kwargs["reply_markup"].inline_keyboard for b in row]
+    assert buttons == [f"ack:{event.id}"]
 
     async with conn.cursor() as cur:
         await cur.execute(

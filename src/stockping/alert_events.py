@@ -63,9 +63,9 @@ async def insert_alert_event(
 
 
 async def set_alert_event_message_id(conn: AsyncConnection, alert_event_id: int, telegram_message_id: int) -> None:
-    """Record the PIC DM's message id once it's actually been sent, so a
-    later reply-to-that-message can be matched back to this alert
-    (milestone 4's acknowledgment path — bot-spec.md §4).
+    """Record the PIC DM's message id once it's actually been sent.
+    Informational only (and an "was it delivered?" marker: NULL means the
+    send never succeeded) — acknowledgment goes by alert id, not message id.
     """
     await conn.execute(
         "UPDATE alert_events SET telegram_message_id = %s WHERE id = %s",
@@ -148,22 +148,24 @@ async def get_unacknowledged_after_max_escalations(conn: AsyncConnection) -> lis
     return [AlertEvent(**row) for row in rows]
 
 
-async def acknowledge_alert_event(conn: AsyncConnection, telegram_message_id: int) -> AlertEvent | None:
-    """Mark the alert whose DM has this message id as acknowledged.
+async def acknowledge_alert_event(conn: AsyncConnection, alert_event_id: int) -> AlertEvent | None:
+    """Mark this alert as acknowledged — called from the ✅ Acknowledge
+    button on the alert DM and each of its reminders (bot-spec.md §4).
 
-    Returns None if no tracked alert has this telegram_message_id, or it's
-    already acknowledged — bot-spec.md §4: "a plain reply that isn't a
-    reply-to a tracked alert message is ignored."
+    Keyed on the alert's own id, not a Telegram message id: message ids are
+    only unique per chat, and every reminder is a new message, so matching
+    on them can't identify an alert reliably. Returns None if the alert
+    doesn't exist or is already acknowledged.
     """
     async with conn.cursor() as cur:
         await cur.execute(
             f"""
             UPDATE alert_events
             SET acknowledged_at = now()
-            WHERE telegram_message_id = %s AND acknowledged_at IS NULL
+            WHERE id = %s AND acknowledged_at IS NULL
             RETURNING {_ALERT_EVENT_COLUMNS}
             """,
-            (telegram_message_id,),
+            (alert_event_id,),
         )
         row = await cur.fetchone()
     return AlertEvent(**row) if row is not None else None

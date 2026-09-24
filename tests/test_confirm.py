@@ -100,7 +100,7 @@ async def test_confirm_no_cancels_without_calling_any_apply_function(monkeypatch
     query.edit_message_text.assert_awaited_once_with(confirm._CANCELLED_TEXT_BY_ACTION["restock"])
 
 
-async def test_confirm_yes_with_no_pending_row_shows_expired_message(monkeypatch):
+async def test_confirm_yes_with_no_pending_row_shows_expired_as_a_toast_only(monkeypatch):
     monkeypatch.setattr(confirm, "claim_pending_action", AsyncMock(return_value=None))
     query = make_query("confirm:yes")
     update = make_update(query)
@@ -108,7 +108,28 @@ async def test_confirm_yes_with_no_pending_row_shows_expired_message(monkeypatch
 
     await confirm.confirm_callback(update, context)
 
-    query.edit_message_text.assert_awaited_once_with(confirm.EXPIRED_TEXT)
+    query.answer.assert_awaited_once_with(confirm.EXPIRED_TEXT)
+    query.edit_message_text.assert_not_awaited()
+
+
+async def test_double_tapped_yes_applies_once_and_keeps_the_success_message(monkeypatch):
+    """Regression test for audit C4: the second tap of a double-tap claims
+    nothing. It used to overwrite the first tap's "✅ Recorded…" with
+    "expired or already used", making a successful write look failed."""
+    claimed = pending("use", {"item_id": 7, "qty": "2", "note": None})
+    monkeypatch.setattr(confirm, "claim_pending_action", AsyncMock(side_effect=[claimed, None]))
+    apply_use = AsyncMock(return_value="✅ Recorded: 2 litre cutting_oil used. Remaining: 6 litre.")
+    monkeypatch.setitem(confirm._APPLY_FNS, "use", apply_use)
+    query = make_query("confirm:yes")
+    update = make_update(query)
+    context = make_context(WORKER)
+
+    await confirm.confirm_callback(update, context)  # first tap
+    await confirm.confirm_callback(update, context)  # second tap, same message
+
+    apply_use.assert_awaited_once()
+    query.edit_message_text.assert_awaited_once_with("✅ Recorded: 2 litre cutting_oil used. Remaining: 6 litre.")
+    assert query.answer.call_args_list[-1].args == (confirm.EXPIRED_TEXT,)
 
 
 async def test_confirm_yes_passes_the_tapped_message_id_to_claim(monkeypatch):

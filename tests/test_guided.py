@@ -457,7 +457,9 @@ async def test_guided_text_reply_search_step_with_no_results_offers_search_again
     row = pending("use", "search")
     monkeypatch.setattr(guided, "get_pending_action", AsyncMock(return_value=row))
     monkeypatch.setattr(guided, "search_items", AsyncMock(return_value=[]))
-    message = make_message("zzz_nothing")
+    stamp = AsyncMock()
+    monkeypatch.setattr(guided, "set_pending_action_message_id", stamp)
+    message = make_message("zzz_nothing")  # reply_text returns message_id=999
     update = make_text_update(message)
     context = make_context(WORKER)
 
@@ -468,6 +470,37 @@ async def test_guided_text_reply_search_step_with_no_results_offers_search_again
     (text,), kwargs = message.reply_text.call_args
     assert "zzz_nothing" in text
     assert kwargs["reply_markup"] is not None
+    # Audit C3: the Search Again / Cancel buttons live on the *new* message,
+    # so it must become the row's prompt_message_id or they read as stale.
+    stamp.assert_awaited_once_with(None, WORKER.telegram_id, 999)
+
+
+async def test_no_results_buttons_are_accepted_after_the_new_message_is_stamped(monkeypatch):
+    """End-to-end over the two handlers, with an in-memory pending row: the
+    no-results message's Cancel button must actually cancel, not answer
+    "expired" (audit C3 — the old test only passed because the mocked ids
+    happened to coincide)."""
+    row = {"current": pending("use", "search", prompt_message_id=555)}
+
+    async def get_pending(conn, telegram_id):
+        return row["current"]
+
+    async def stamp(conn, telegram_id, message_id):
+        row["current"] = PendingAction(**{**row["current"].__dict__, "prompt_message_id": message_id})
+
+    monkeypatch.setattr(guided, "get_pending_action", get_pending)
+    monkeypatch.setattr(guided, "set_pending_action_message_id", stamp)
+    monkeypatch.setattr(guided, "search_items", AsyncMock(return_value=[]))
+    claim = AsyncMock()
+    monkeypatch.setattr(guided, "claim_pending_action", claim)
+    context = make_context(WORKER)
+
+    await guided.guided_text_reply(make_text_update(make_message("zzz")), context)  # sends msg 999
+    query = make_query("search:cancel", message_id=999)
+    await guided.guided_callback(make_callback_update(query), context)
+
+    claim.assert_awaited_once()
+    query.edit_message_text.assert_awaited_once_with(guided.USE_CANCELLED_TEXT)
 
 
 async def test_guided_text_reply_ambiguous_search_never_auto_selects(monkeypatch):

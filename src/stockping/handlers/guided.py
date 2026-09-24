@@ -515,9 +515,9 @@ async def guided_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def guided_text_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """True if this plain-text message was consumed as a guided-flow step.
-    Called from handlers/alerts.py's plain_text_reply, between the
-    reply-to-alert-ack check and confirm.py's Y/N fallback (bot-spec.md §7's
-    precedence chain) — a 'guided' pending_actions row has no Y/N meaning,
+    Called from handlers/alerts.py's plain_text_reply before confirm.py's
+    Y/N fallback (bot-spec.md §7's precedence chain) — a 'guided'
+    pending_actions row has no Y/N meaning,
     so confirmation_reply must never see it (see its own action_type guard).
     """
     message = update.effective_message
@@ -541,7 +541,13 @@ async def guided_text_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 text = message.text.strip()
                 items = await search_items(conn, text)
                 if not items:
-                    await message.reply_text(_no_results_text(text), reply_markup=build_search_again_keyboard(flow))
+                    sent = await message.reply_text(
+                        _no_results_text(text), reply_markup=build_search_again_keyboard(flow)
+                    )
+                    # Its Search Again / Cancel buttons live on this new
+                    # message — stamp it, or guided_callback's
+                    # prompt_message_id check rejects them as stale.
+                    await set_pending_action_message_id(conn, worker.telegram_id, sent.message_id)
                     return True
                 payload = dict(pending.payload)
                 payload["step"] = "pick"
