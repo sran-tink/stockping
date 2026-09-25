@@ -20,7 +20,7 @@ uv run python -m stockping      # run the bot
 psql -d stockping -f schema.sql # initialize/reinit the database (dev only — never on prod, it DROPs every table)
 ```
 
-Production runs from the `prod` branch on a GCP e2-micro VM under systemd — scripts and units in `deploy/`, runbook in `docs/deployment.md`. Schema changes after go-live must ship as hand-written, non-destructive `ALTER`s; `deploy/update.sh` refuses to restart when `schema.sql` changed.
+Production runs from the `prod` branch on an Oracle Cloud Always Free VM (Ubuntu, Pay As You Go account) under systemd — scripts and units in `deploy/`, runbook in `docs/deployment.md`. Schema changes after go-live must ship as hand-written, non-destructive `ALTER`s; `deploy/update.sh` refuses to restart when `schema.sql` changed.
 
 Always run code through `uv run` — it selects the project environment automatically. Never use bare `pip install` in this project; it bypasses the lockfile and `uv sync` will remove those packages.
 

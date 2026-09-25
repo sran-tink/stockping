@@ -5,6 +5,19 @@ How to host StockPing reliably, 24/7, for free (or as close to it as possible).
 > **Implemented on the `prod` branch:** the scripts and systemd units are in
 > `deploy/`, and the step-by-step runbook (including which accounts to create)
 > is [`deployment.md`](deployment.md).
+>
+> **Decision update (2026-09-25): switched to the Oracle fallback.** Google
+> Cloud asked for an RM120 prepayment when signing up from Malaysia, so the
+> deployment now targets Oracle Cloud Always Free (Singapore home region,
+> Ampere A1, Ubuntu 24.04). Two Oracle-specific points the analysis below
+> predates:
+> - The account must be upgraded to **Pay As You Go** (still $0 within
+>   Always Free limits, ~USD 100 temporary card hold that's reversed).
+>   Otherwise Oracle's idle-instance reclamation (CPU/network/memory
+>   < 20% over 7 days) would stop this mostly-idle bot.
+> - Region latency doesn't matter for this bot: the VM only talks to
+>   Telegram's Bot API, which is hosted in Amsterdam, never directly to the
+>   shop's phones.
 
 ## Constraints that shape everything below
 

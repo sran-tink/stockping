@@ -5,7 +5,7 @@
 #
 # Expects the repo already cloned at /opt/stockping, owned by the
 # `stockping` user (docs/deployment.md step 4 does both). This script:
-#   - installs Postgres, git, curl, tzdata and a 1 GB swapfile (e2-micro has 1 GB RAM)
+#   - installs Postgres, git, curl, tzdata and a 1 GB swapfile (free-tier micro VMs have 1 GB RAM)
 #   - installs uv at the version this repo is developed with
 #   - creates the `stockping` DB role and database (peer auth, no password)
 #   - applies schema.sql ONLY if the database has no tables yet. schema.sql

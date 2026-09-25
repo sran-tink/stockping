@@ -2,7 +2,7 @@
 Description=Run the StockPing database backup daily
 
 [Timer]
-# VM clock time (UTC on a stock GCP image) — not SITE_TZ.
+# VM clock time (UTC on stock Oracle/GCP images) — not SITE_TZ.
 OnCalendar=*-*-* 19:00:00
 # If the VM was off at the scheduled time, run on next boot.
 Persistent=true
