@@ -344,10 +344,11 @@ GROUP BY i.id HAVING i.current_qty <> COALESCE(SUM(CASE WHEN t.type IN ('restock
                          WHEN t.type IN ('use', 'damage', 'missing', 'adjustment_down') THEN -t.qty ELSE 0 END), 0);
 ```
 
-### 7.3 From your laptop with a GUI (DBeaver) — one-time setup
+### 7.3 From your laptop with pgAdmin 4 — one-time setup
 
 The database is **not** open to the internet, and shouldn't be. Your laptop
-reaches it through the SSH connection you already use.
+reaches it through the SSH connection you already use: pgAdmin opens an
+SSH tunnel to the VM and talks to Postgres through it.
 
 **Step 1, on the VM: create your admin DB login.** It asks you to choose
 a password; don't share it:
@@ -361,39 +362,55 @@ password twice. The `stockping_admin` login can read everything and edit
 most things, but it **cannot** change or delete ledger rows, or set stock
 quantities directly (7.5 explains why).
 
-**Step 2, on the laptop: install DBeaver Community** (free):
-<https://dbeaver.io/download/>
+**Step 2, on the laptop: install pgAdmin 4** (free, Windows installer):
+<https://www.pgadmin.org/download/pgadmin-4-windows/>. On first launch it
+asks you to set a *master password*. That only protects the passwords
+pgAdmin saves on your laptop; it's not the DB password.
 
-**Step 3: new connection.** *Database → New Database Connection →
-PostgreSQL*:
+**Step 3: register the server.** In the left tree, right-click
+**Servers → Register → Server…**:
 
 | Tab | Field | Value |
 |---|---|---|
-| **Main** | Host | `localhost` (this is from the VM's point of view, through the tunnel) |
+| **General** | Name | `StockPing (prod)` (any label) |
+| **Connection** | Host name/address | `127.0.0.1`. This is from the VM's point of view, through the tunnel. **Not** the public IP |
 | | Port | `5432` |
-| | Database | `stockping` |
-| | Username / Password | `stockping_admin` / the password from step 1 |
-| **SSH** | Use SSH Tunnel | ✅ |
-| | Host/IP | your VM's public IP |
-| | Port | `22` |
-| | User Name | `ubuntu` |
-| | Authentication | *Public Key* |
-| | Private key | `D:\keys\stockping-vm.key` |
+| | Maintenance database | `stockping` |
+| | Username | `stockping_admin` |
+| | Password | the password from step 1. Tick *Save password?* if you like |
+| **SSH Tunnel** | Use SSH tunneling | **On** |
+| | Tunnel host | your VM's public IP |
+| | Tunnel port | `22` |
+| | Username | `ubuntu` |
+| | Authentication | **Identity file** |
+| | Identity file | `D:\keys\stockping-vm.key` (click the folder icon to browse) |
+| | Password | leave empty (the key has no passphrase) |
 
-*Test Connection* → *Finish*. DBeaver may offer to download the PostgreSQL
-driver the first time; accept.
+Click **Save**. The server connects, and the tables are under
+**StockPing (prod) → Databases → stockping → Schemas → public → Tables**.
 
-**Alternative without DBeaver's SSH tab**: open a tunnel yourself, then
-point any client (pgAdmin, VS Code extension, local `psql`) at
-`localhost:5433`:
+- **Browse a table:** right-click it → *View/Edit Data → All Rows*.
+- **Run SQL:** select the `stockping` database → *Tools → Query Tool*
+  (or Alt+Shift+Q). Paste a query from 7.2 and press F5.
+- **Edit a cell:** in *View/Edit Data*, change the cell, then **Save Data
+  Changes** (F6). The blocked cases in 7.5 fail with a permission or
+  trigger error. That's intended.
+
+If it fails with *"Unable to connect to server"* or an SSH error: check you
+can still `ssh -i $key "ubuntu@$ip"` from PowerShell (6.7), that the Tunnel
+host is the public IP, and that the Connection host is `127.0.0.1`.
+
+**Fallback: plain tunnel** (use this if pgAdmin's SSH tab gives trouble,
+or for any other client such as a local `psql`):
 
 ```powershell
 ssh -i $key -N -L 5433:localhost:5432 "ubuntu@$ip"    # leave this window open; Ctrl+C closes the tunnel
-# in another window, if you have psql installed locally:
-psql -h localhost -p 5433 -U stockping_admin -d stockping
 ```
 
-(Port 5433 on the laptop, because your local Postgres already uses 5432.)
+Then register the server in pgAdmin **without** SSH tunneling: Host
+`localhost`, Port **`5433`** (your laptop's own Postgres already uses
+5432), Username `stockping_admin`. With a local `psql`:
+`psql -h localhost -p 5433 -U stockping_admin -d stockping`.
 
 ### 7.4 Managing data: prefer the bot
 
@@ -410,7 +427,7 @@ everyday changes:
 
 ### 7.5 Managing data with SQL (allowed and safe)
 
-Things the bot has no command for yet. Run them in DBeaver's SQL editor or
+Things the bot has no command for yet. Run them in pgAdmin's Query Tool or
 in psql on the VM:
 
 ```sql
