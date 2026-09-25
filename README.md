@@ -222,3 +222,7 @@ re-audits the result. Open design questions are tracked in
 - **Item retirement from the bot:** soft-delete as a command.
 - **A web dashboard for the PIC** (v2).
 - **Natural-language logging** ("used 2 of the 6mm end mills"), post-v1.
+
+## License
+
+[MIT](LICENSE)
