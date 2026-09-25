@@ -11,6 +11,10 @@ Oracle-specific. The Google Cloud variant is kept in the appendix.
 Deploy from the **`prod`** branch. The VM tracks it, and `deploy/update.sh`
 pulls from it.
 
+Once it's running, day-to-day management (start/stop, logs, debugging,
+database access from your laptop, teardown) is in
+[`operations.md`](operations.md).
+
 ## What's in `deploy/`
 
 | File | Purpose |
