@@ -36,8 +36,8 @@ Layout on the VM:
 
 | # | Account / key | Required? | Cost | Used for |
 |---|---|---|---|---|
-| 1 | **Telegram bot via @BotFather**: a *new* bot just for production | Yes | Free | `TELEGRAM_BOT_TOKEN` |
-| 2 | **GitHub** (or GitLab/Bitbucket): a private repo | Yes, unless you use the no-account fallback in step 2 | Free | Getting the code onto the VM, and updating it |
+| 1 | **Telegram bot via @BotFather**: your existing bot, or a new one just for production | Yes | Free | `TELEGRAM_BOT_TOKEN` |
+| 2 | **GitHub** (or GitLab/Bitbucket): a private repo | No. Step 2's Option B (a git bundle uploaded through the browser) needs no account | Free | Getting the code onto the VM, and updating it |
 | 3 | **Google Cloud** with a billing account attached | Yes | $0 if you stay in the free tier, **but a credit/debit card is required** to sign up | The VM |
 | 4 | **healthchecks.io** | Strongly recommended | Free (20 checks) | Alerts you if the bot or the whole VM goes down |
 | 5 | **GCS bucket** (same Google Cloud account) | Optional | Free up to 5 GB-month in US regions | Off-box copies of backups |
@@ -47,13 +47,20 @@ Telegram only.
 
 ---
 
-## Step 1 — Create the production Telegram bot
+## Step 1 — Choose the production Telegram bot
 
-1. In Telegram, open **@BotFather** → `/newbot` → pick a display name and a
-   username ending in `bot` (e.g. `acme_stockping_bot`).
-2. Copy the token it gives you (`123456789:AA...`). Treat it like a
-   password.
-3. Optional: `/setcommands` → pick the bot → paste:
+**Option A: use your existing bot.** Use the token already in your local
+`.env`. Anyone who has already sent it `/start` (including the PIC) can
+receive DMs right away. From go-live on, **never run the bot locally with
+that token again** (see below). For development afterwards, create a second
+test bot and put *its* token in your local `.env`.
+
+**Option B: a new bot.** In Telegram, open **@BotFather** → `/newbot` →
+pick a display name and a username ending in `bot` (e.g.
+`acme_stockping_bot`). Copy the token it gives you (`123456789:AA...`).
+Treat it like a password.
+
+Optional, for either: `/setcommands` → pick the bot → paste:
    ```
    menu - Main menu
    use - Log item usage
@@ -65,11 +72,10 @@ Telegram only.
    help - Help
    ```
 
-**Why a separate bot:** only one process can poll a bot token at a time
-(`CLAUDE.md` Gotchas). If you keep testing locally with the same token as
-production, the two processes steal each other's updates and Telegram
-returns `409 Conflict`. Keep your current token in your local `.env` for
-development, and use the new one only on the VM.
+**Only one process may poll a token at a time** (`CLAUDE.md` Gotchas).
+If a local copy and the VM run with the same token, they steal each other's
+updates and Telegram returns `409 Conflict`. Whichever token production
+uses, only the VM may run with it.
 
 ## Step 2 — Put the code somewhere the VM can pull from
 
@@ -91,17 +97,26 @@ This repo has no git remote yet.
 
 **Option B: no account (git bundle)**
 
+A bundle is the whole `prod` branch packed into one file. On Windows, in
+`D:\stockping`:
+
 ```
 git bundle create stockping.bundle prod
-gcloud compute scp stockping.bundle stockping-vm:/tmp/stockping.bundle --zone <zone>
 ```
 
-(`gcloud compute scp` needs the gcloud CLI installed on Windows. It's
-simpler to use the browser SSH window's **Upload file** button, then
-`mv ~/stockping.bundle /tmp/`.)
+(`*.bundle` is gitignored.) You upload this file to the VM in step 4 with
+the browser SSH window's **Upload file** button (top-right gear/⋮ menu).
+It lands in your home directory on the VM.
 
-Then in step 4, clone from `/tmp/stockping.bundle` instead of GitHub. To
-update later, re-copy a fresh bundle to the same path and run `update.sh`.
+**To update later:** make a fresh bundle the same way, upload it, and
+then on the VM:
+
+```bash
+sudo install -o stockping -g stockping -m 644 ~/stockping.bundle /var/lib/stockping/stockping.bundle
+sudo bash /opt/stockping/deploy/update.sh
+```
+
+`update.sh` fetches from that file exactly as it would from GitHub.
 
 ## Step 3 — Create the Google Cloud VM
 
@@ -156,7 +171,14 @@ sudo -u stockping -H env GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-ne
     git clone -b prod git@github.com:<your-username>/stockping.git /opt/stockping
 ```
 
-(Option B instead: `sudo chmod 644 /tmp/stockping.bundle && sudo -u stockping git clone -b prod /tmp/stockping.bundle /opt/stockping`.)
+**Option B (bundle) instead of the deploy key and GitHub clone above:** after
+the `useradd` line, upload `stockping.bundle` (step 2), then:
+
+```bash
+sudo install -o stockping -g stockping -m 644 ~/stockping.bundle /var/lib/stockping/stockping.bundle
+sudo install -d -o stockping -g stockping /opt/stockping
+sudo -u stockping git clone -b prod /var/lib/stockping/stockping.bundle /opt/stockping
+```
 
 ## Step 5 — Run setup
 
@@ -264,8 +286,9 @@ The timer runs at **19:00 UTC** (03:00 in UTC+8). Change `OnCalendar=` in
 
 ### Deploying a new version
 
-On your machine: merge the change into `prod` and push it
-(`git push origin prod`). Then on the VM:
+On your machine: merge the change into `prod`, then push it
+(`git push origin prod`), or with Option B build and upload a fresh bundle
+(step 2). Then on the VM:
 
 ```bash
 sudo bash /opt/stockping/deploy/update.sh
