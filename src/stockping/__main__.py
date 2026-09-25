@@ -97,6 +97,19 @@ def build_application(config: Config) -> Application:
     return application
 
 
+def configure_logging() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    # httpx logs every request at INFO as "HTTP Request: POST
+    # https://api.telegram.org/bot<TOKEN>/getUpdates ...", so under the root
+    # INFO level above the bot token would land in stdout/journald every few
+    # seconds of long polling (docs/audit-mile9.md S1). WARNING still shows
+    # its real errors.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
 def main() -> None:
     # Async psycopg refuses to run on Windows' default ProactorEventLoop —
     # it needs SelectorEventLoop. Must be set before run_polling() opens
@@ -112,10 +125,7 @@ def main() -> None:
 
     load_dotenv()
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    configure_logging()
     config = Config.from_env()
     application = build_application(config)
     application.run_polling(allowed_updates=Update.ALL_TYPES)
