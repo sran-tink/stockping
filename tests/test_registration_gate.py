@@ -3,7 +3,7 @@
 These mock python-telegram-bot's Update/Context and patch
 get_worker_by_telegram_id — no live Telegram connection and no live
 Postgres required. They exist specifically to close the gap flagged in
-progress_mile1.md: build_start_reply/build_help_text were tested as pure
+docs/progress_mile1.md: build_start_reply/build_help_text were tested as pure
 functions, but the actual async handlers that read context.bot_data,
 context.user_data, and call update.effective_message.reply_text() had no
 coverage of their own.
